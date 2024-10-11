@@ -155,3 +155,8 @@ body {
 #show_popup_container.hidden {
     display: none !important;
 }
+
+.image_invert {
+    -webkit-filter: invert(1);
+    filter: invert(1);
+}

@@ -10,6 +10,7 @@ var state = {
     use_next_image2_fallback: false, // TOOD load user setting
     loop_images_in_current_directory: false, // TOOD load user setting
     read_next_image_to_cache_in_ram: false, // TOOD load user setting
+    invert_image_color: false,
 };
 
 var GLOBAL_LISTING_LOCATION_ARRAY = [];
@@ -740,6 +741,31 @@ function os_path_split(filepath) {
     };
 }
 
+/**
+ * @param {HTMLImageElement} img_el 
+ */
+function toggle_invert_image(img_el) {
+    let old_filter_value = img_el.style.filter;
+    if (old_filter_value == null) {
+        img_el.style.filter = 'invert(1)';
+    } else {
+        img_el.style.filter = null;
+    }
+}
+
+function global_toggle_image_color_inversion(is_inversion_on) {
+    let el_arr = document.getElementsByClassName('current_image');
+    for (let i = 0; i < el_arr.length; i++) {
+        let el = el_arr[i];
+
+        if (is_inversion_on) {
+            el.classList.add('image_invert');
+        } else {
+            el.classList.remove('image_invert');
+        }
+    }
+}
+
 function show_single_image(file_info) {
     let preview_panel = document.getElementById('preview_view');
     if (preview_panel == null) {
@@ -760,6 +786,10 @@ function show_single_image(file_info) {
     // TODO load image asynchronously to reduce disk usage
     let img = document.createElement('img');
     img.classList.add('single_image_auto_fit');
+    img.classList.add('current_image');
+    if (state.invert_image_color) {
+        img.classList.add('image_invert');
+    }
     // TODO handle URI encode for browser compatibility
     img.src = to_web_friendly_path(filepath);
     while (preview_panel.firstChild) { preview_panel.removeChild(preview_panel.firstChild); }
@@ -2266,6 +2296,11 @@ document.body.addEventListener('keydown', function (event) {
     else if (event.key === 'f') {
         let window = electron.remote.getCurrentWindow();
         window.setFullScreen(!window.isFullScreen());
+        event.preventDefault();
+    } else if (event.key === 'i') {
+        state.invert_image_color = !state.invert_image_color;
+        global_toggle_image_color_inversion(state.invert_image_color);
+        event.preventDefault();
     }
 });
 
