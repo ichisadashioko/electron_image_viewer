@@ -4,6 +4,45 @@ const path = require('path');
 const ELETCTRON_PROCESS = require('process');
 const electron = require('electron');
 
+var browser_window_arr = [];
+
+function create_new_window() {
+    let browser_window = new electron.remote.BrowserWindow({
+        width: 1600,
+        height: 900,
+        show: false,
+        webPreferences: {
+            plugins: true,
+            contextIsolation: false,
+            nodeIntegration: true,
+            nodeIntegrationInWorker: true,
+            enableRemoteModule: true,
+            backgroundThrottling: false,
+            nativeWindowOpen: true,
+            devTools: true,
+            autoHideMenuBar: true,
+        },
+    });
+
+    browser_window_arr.push(browser_window);
+
+    // Hide the menu bar when in full screen mode
+    browser_window.on('enter-full-screen', function () {
+        browser_window.setMenuBarVisibility(false);
+    })
+
+    // Show the menu bar when exiting full screen mode
+    browser_window.on('leave-full-screen', function () {
+        browser_window.setMenuBarVisibility(true);
+    })
+
+    browser_window.loadFile('index.html');
+
+    browser_window.once('ready-to-show', function () {
+        browser_window.show();
+    });
+}
+
 var state = {
     showing_image_absolute_path: null,
     showing_image_gallery_root: null,
@@ -2175,6 +2214,12 @@ document.body.addEventListener('keydown', function (event) {
     // } else if (event.key === 'z' && event.ctrlKey) {
     //     // Ctrl+Z was pressed, execute your undo code
     // }
+
+    if (event.ctrlKey && (event.key === 'n')){
+        create_new_window();
+        event.preventDefault();
+        return;
+    }
 
     // toggle navigation panel visibility
     if (event.key === 'n') {
