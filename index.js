@@ -2664,3 +2664,23 @@ if (sorting_method_container == null) {
         sorting_method_container.appendChild(sub_div);
     }
 }
+
+let popup_opacity_slider = document.getElementById('popup_opacity_slider');
+if (popup_opacity_slider == null) {
+    console.error('popup_opacity_slider is null');
+} else {
+    popup_opacity_slider.addEventListener('input', function () {
+        console.debug(arguments);
+        let value_range = popup_opacity_slider.max - popup_opacity_slider.min;
+        let current_value = popup_opacity_slider.value;
+        let opacity_value = (current_value - popup_opacity_slider.min) / value_range;
+        console.debug(opacity_value);
+        let show_popup_container = document.getElementById('popup_container');
+        if (show_popup_container == null) {
+            console.log('show_popup_container not found');
+            return;
+        }
+
+        show_popup_container.style.background = `rgba(0,0,0,${opacity_value})`;
+    });
+}
