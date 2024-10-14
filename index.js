@@ -43,6 +43,31 @@ function create_new_window() {
     });
 }
 
+
+const SORTING_METHOD_NONE = 0;
+const SORTING_METHOD_FILENAME = 1;
+const SORTING_METHOD_FILESIZE = 2;
+const SORTING_METHOD_GROUP_BY_EXTENSION_AND_SORT_BY_FILENAME = 3;
+const SORTING_METHOD_IGNORE_EXTENSION_AND_SORT_BY_NUMBER = 4;
+const SORTING_METHOD_GROUP_BY_FILE_TYPE_AND_SORT_BY_FILENAME = 5;
+const SORTING_METHOD_MODIFICATION_TIME = 6;
+const SORTING_METHOD_CREATION_TIME = 7;
+const SORTING_METHOD_IGNORE_EXTENSION_AND_SORT_BY_BASENAME = 8;
+const SORTING_METHOD_FIRST_FOUND_INT = 9;
+
+GLOBAL_SORTING_METHOD_ARRARY = [
+    'SORTING_METHOD_NONE',
+    'SORTING_METHOD_FILENAME',
+    'SORTING_METHOD_FILESIZE',
+    'SORTING_METHOD_GROUP_BY_EXTENSION_AND_SORT_BY_FILENAME',
+    'SORTING_METHOD_IGNORE_EXTENSION_AND_SORT_BY_NUMBER',
+    'SORTING_METHOD_GROUP_BY_FILE_TYPE_AND_SORT_BY_FILENAME',
+    'SORTING_METHOD_MODIFICATION_TIME',
+    'SORTING_METHOD_CREATION_TIME',
+    'SORTING_METHOD_IGNORE_EXTENSION_AND_SORT_BY_BASENAME',
+    'SORTING_METHOD_FIRST_FOUND_INT',
+];
+
 var state = {
     showing_image_absolute_path: null,
     showing_image_gallery_root: null,
@@ -50,6 +75,14 @@ var state = {
     loop_images_in_current_directory: false, // TOOD load user setting
     read_next_image_to_cache_in_ram: false, // TOOD load user setting
     invert_image_color: false,
+
+    double_page: true,
+    double_page_event_step_single: true,
+    double_page_manga_mode: true,
+    double_page_file_info1: null,
+    double_page_file_info2: null,
+
+    sorting_method: 'SORTING_METHOD_NONE',
 };
 
 var GLOBAL_LISTING_LOCATION_ARRAY = [];
@@ -62,15 +95,6 @@ var IMAGE_EXTENSIONS = [
     'webp',
     'tiff',
 ];
-
-const SORTING_METHOD_NONE = 0;
-const SORTING_METHOD_FILENAME = 1;
-const SORTING_METHOD_FILESIZE = 2;
-const SORTING_METHOD_GROUP_BY_EXTENSION_AND_SORT_BY_FILENAME = 3;
-const SORTING_METHOD_IGNORE_EXTENSION_AND_SORT_BY_NUMBER = 4;
-const SORTING_METHOD_GROUP_BY_FILE_TYPE_AND_SORT_BY_FILENAME = 5;
-const SORTING_METHOD_MODIFICATION_TIME = 6;
-const SORTING_METHOD_CREATION_TIME = 7;
 
 _1KB = 1024;
 _1MB = 1024 * _1KB;
@@ -331,7 +355,7 @@ function sort_file_info_array_by_sorting_method(file_info_array, sorting_method)
     if (sorting_method === SORTING_METHOD_NONE) {
         // TODO
     } else if (sorting_method === SORTING_METHOD_IGNORE_EXTENSION_AND_SORT_BY_NUMBER) {
-        retval = sort_filename_by_first_found_integer_strip_extension_push_invalid_basename_at_the_end(file_info_array);
+        retval = global_sort_file_info_array(file_info_array);
     } else {
         // TODO
         console.warn(`${G}TODO${RS} handle unknown sorting_method ${R}${sorting_method}${RS}`);
@@ -474,98 +498,98 @@ function find_first_integer_in_string(input_str) {
     return parseInt(retval_integer_str);
 }
 
-function sort_filename_by_integer_strip_extension_push_invalid_basename_at_the_end(file_info_array) {
-    if (file_info_array == null) {
-        return;
-    }
+// function sort_filename_by_integer_strip_extension_push_invalid_basename_at_the_end(file_info_array) {
+//     if (file_info_array == null) {
+//         return;
+//     }
 
-    if (typeof (file_info_array) !== 'object') {
-        return file_info_array;
-    }
+//     if (typeof (file_info_array) !== 'object') {
+//         return file_info_array;
+//     }
 
-    if (typeof (file_info_array.length) !== 'number') {
-        return file_info_array;
-    }
+//     if (typeof (file_info_array.length) !== 'number') {
+//         return file_info_array;
+//     }
 
-    if (file_info_array.length < 2) {
-        return file_info_array;
-    }
+//     if (file_info_array.length < 2) {
+//         return file_info_array;
+//     }
 
-    let retval = [];
-    let tmp_array = [];
-    let invalid_file_info_array = [];
+//     let retval = [];
+//     let tmp_array = [];
+//     let invalid_file_info_array = [];
 
-    for (let i = 0; i < file_info_array.length; i++) {
-        let file_info = file_info_array[i];
-        let filename = file_info['filename'];
+//     for (let i = 0; i < file_info_array.length; i++) {
+//         let file_info = file_info_array[i];
+//         let filename = file_info['filename'];
 
-        if (filename == null) {
-            return file_info_array;
-        }
+//         if (filename == null) {
+//             return file_info_array;
+//         }
 
-        if (typeof (filename) !== 'string') {
-            return file_info_array;
-        }
+//         if (typeof (filename) !== 'string') {
+//             return file_info_array;
+//         }
 
-        let _filename = filename;
-        let dot_idx = _filename.lastIndexOf('.');
+//         let _filename = filename;
+//         let dot_idx = _filename.lastIndexOf('.');
 
-        if (dot_idx === -1) { }
-        else if (dot_idx === 0) {
-            invalid_file_info_array.push(file_info);
-            continue;
-        } else {
-            _filename = _filename.substring(0, dot_idx);
-        }
+//         if (dot_idx === -1) { }
+//         else if (dot_idx === 0) {
+//             invalid_file_info_array.push(file_info);
+//             continue;
+//         } else {
+//             _filename = _filename.substring(0, dot_idx);
+//         }
 
-        if (_filename.length === 0) {
-            invalid_file_info_array.push(file_info);
-            continue;
-        }
+//         if (_filename.length === 0) {
+//             invalid_file_info_array.push(file_info);
+//             continue;
+//         }
 
-        let basename = _filename;
+//         let basename = _filename;
 
-        if (basename.length === 0) {
-            invalid_file_info_array.push(file_info);
-            continue;
-        }
+//         if (basename.length === 0) {
+//             invalid_file_info_array.push(file_info);
+//             continue;
+//         }
 
-        let is_integer = /^\d+$/.test(basename);
-        if (!is_integer) {
-            invalid_file_info_array.push(file_info);
-            continue;
-        }
+//         let is_integer = /^\d+$/.test(basename);
+//         if (!is_integer) {
+//             invalid_file_info_array.push(file_info);
+//             continue;
+//         }
 
-        let int_value = parseInt(basename);
-        tmp_array.push({
-            'key': int_value,
-            'value': file_info,
-        });
-    }
+//         let int_value = parseInt(basename);
+//         tmp_array.push({
+//             'key': int_value,
+//             'value': file_info,
+//         });
+//     }
 
-    tmp_array.sort(function (a, b) {
-        let a_key = a['key'];
-        let b_key = b['key'];
-        if (a_key < b_key) {
-            return -1;
-        } else if (a_key > b_key) {
-            return 1;
-        } else {
-            return 0;
-        }
-    });
+//     tmp_array.sort(function (a, b) {
+//         let a_key = a['key'];
+//         let b_key = b['key'];
+//         if (a_key < b_key) {
+//             return -1;
+//         } else if (a_key > b_key) {
+//             return 1;
+//         } else {
+//             return 0;
+//         }
+//     });
 
-    for (let i = 0; i < tmp_array.length; i++) {
-        let tmp = tmp_array[i];
-        retval.push(tmp['value']);
-    }
+//     for (let i = 0; i < tmp_array.length; i++) {
+//         let tmp = tmp_array[i];
+//         retval.push(tmp['value']);
+//     }
 
-    if (invalid_file_info_array.length > 0) {
-        retval = retval.concat(invalid_file_info_array);
-    }
+//     if (invalid_file_info_array.length > 0) {
+//         retval = retval.concat(invalid_file_info_array);
+//     }
 
-    return retval;
-}
+//     return retval;
+// }
 
 
 function sort_filename_by_first_found_integer_strip_extension_push_invalid_basename_at_the_end(file_info_array) {
@@ -659,6 +683,93 @@ function sort_filename_by_first_found_integer_strip_extension_push_invalid_basen
     }
 
     return retval;
+}
+
+function sort_filename_by_mtime(file_info_array) {
+    if (file_info_array == null) {
+        return;
+    }
+
+    if (typeof (file_info_array) !== 'object') {
+        return file_info_array;
+    }
+
+    if (typeof (file_info_array.length) !== 'number') {
+        return file_info_array;
+    }
+
+    if (file_info_array.length < 2) {
+        return file_info_array;
+    }
+
+    let _tmp_file_info_array = [];
+    for (let i = 0; i < file_info_array.length; i++) {
+        let file_info = file_info_array[i];
+        let filename = file_info['filename'];
+        let filepath = file_info['filepath'];
+
+        let mtime = 0;
+        if (typeof (filepath) === 'string') {
+            if (fs.existsSync(filepath)) {
+                let file_stat = fs.statSync(filepath);
+                mtime = file_stat.mtimeMs;
+            }
+        }
+
+
+        let _tmp_file_info = {
+            'file_info': file_info,
+            'mtime': mtime,
+        };
+
+        _tmp_file_info_array.push(_tmp_file_info);
+    }
+
+    _tmp_file_info_array.sort(function (a, b) {
+        let a_key = a['mtime'];
+        let b_key = b['mtime'];
+        if (a_key < b_key) {
+            return -1;
+        } else if (a_key > b_key) {
+            return 1;
+        } else {
+            return 0;
+        }
+    });
+
+    let retval_arr = [];
+    for (let i = 0; i < _tmp_file_info_array.length; i++) {
+        let file_info = _tmp_file_info_array[i].file_info;
+        retval_arr.push(file_info);
+    }
+
+    return retval_arr;
+}
+
+function global_sort_file_info_array(file_info_array) {
+    if (state.sorting_method === 'SORTING_METHOD_NONE') {
+        return file_info_array;
+    } else if (state.sorting_method === 'SORTING_METHOD_FILENAME') {
+        return file_info_array;
+    } else if (state.sorting_method === 'SORTING_METHOD_FILESIZE') {
+        return file_info_array;
+    } else if (state.sorting_method === 'SORTING_METHOD_GROUP_BY_EXTENSION_AND_SORT_BY_FILENAME') {
+        return file_info_array;
+    } else if (state.sorting_method === 'SORTING_METHOD_IGNORE_EXTENSION_AND_SORT_BY_NUMBER') {
+        return file_info_array;
+    } else if (state.sorting_method === 'SORTING_METHOD_GROUP_BY_FILE_TYPE_AND_SORT_BY_FILENAME') {
+        return file_info_array;
+    } else if (state.sorting_method === 'SORTING_METHOD_CREATION_TIME') {
+        return file_info_array;
+    } else if (state.sorting_method === 'SORTING_METHOD_MODIFICATION_TIME') {
+        return sort_filename_by_mtime(file_info_array);
+    } else if (state.sorting_method === 'SORTING_METHOD_IGNORE_EXTENSION_AND_SORT_BY_BASENAME') {
+        return sort_filename_array_method0(file_info_array);
+    } else if (state.sorting_method === 'SORTING_METHOD_FIRST_FOUND_INT') {
+        return sort_filename_by_first_found_integer_strip_extension_push_invalid_basename_at_the_end(file_info_array);
+    } else {
+        return file_info_array;
+    }
 }
 
 /**
@@ -805,6 +916,88 @@ function global_toggle_image_color_inversion(is_inversion_on) {
     }
 }
 
+function show_double_image(
+    file_info1,
+    file_info2,
+) {
+    let preview_panel = document.getElementById('preview_view');
+    if (preview_panel == null) {
+        console.error('preview panel not found');
+        return;
+    }
+
+    // TODO should we error check here?
+    let filepath = to_platform_path(file_info['filepath']);
+    let parent_path = file_info['parent'];
+    let gallery_root = file_info['gallery_root'];
+
+    state.double_page_file_info1 = file_info1;
+    state.double_page_file_info2 = file_info2;
+
+    // TODO add support for multiple images
+    // TODO load image asynchronously to reduce disk usage
+    let img = document.createElement('img');
+    img.classList.add('single_image_auto_fit');
+    img.classList.add('current_image');
+    if (state.invert_image_color) {
+        img.classList.add('image_invert');
+    }
+    // TODO handle URI encode for browser compatibility
+    img.src = to_web_friendly_path(filepath);
+    while (preview_panel.firstChild) { preview_panel.removeChild(preview_panel.firstChild); }
+    preview_panel.appendChild(img);
+
+    document.title = filepath;
+
+    img.addEventListener('mousedown', function (event) {
+        if (event.button === 0) {
+            // left click
+            // TODO allow user to configure this behavior
+            if (state.change_image_lock) {
+                console.log('next image lock is on');
+                return;
+            }
+
+            state.change_image_lock = true;
+            try {
+                (function () {
+                    if (next_image()) {
+                        event.preventDefault();
+                        if (state.read_next_image_to_cache_in_ram) {
+
+                        }
+                    }
+                })();
+            } catch (error) {
+                console.log(error);
+            }
+
+            state.change_image_lock = false;
+        } else if (event.button === 2) {
+            // right click
+            // TODO allow user to configure this behavior
+            if (state.change_image_lock) {
+                console.log('next image lock is on');
+                return;
+            }
+
+            state.change_image_lock = true;
+            try {
+                (function () {
+                    if (next_image(true)) {
+                        event.preventDefault();
+                    }
+                })();
+            } catch (error) {
+                console.log(error);
+            }
+
+            state.change_image_lock = false;
+        }
+    });
+    return true;
+}
+
 function show_single_image(file_info) {
     let preview_panel = document.getElementById('preview_view');
     if (preview_panel == null) {
@@ -926,7 +1119,7 @@ function show_directory_first_image(file_info) {
     }
 
     // valid_image_filepath_info_array = sort_filename_array_method0(valid_image_filepath_info_array);
-    valid_image_filepath_info_array = sort_filename_by_first_found_integer_strip_extension_push_invalid_basename_at_the_end(valid_image_filepath_info_array);
+    valid_image_filepath_info_array = global_sort_file_info_array(valid_image_filepath_info_array);
     let first_image_filepath_info = valid_image_filepath_info_array[0];
     return show_single_image({
         'filepath': first_image_filepath_info['filepath'],
@@ -1105,8 +1298,10 @@ function next_image_in_top_level_location(input_dict) {
 
         let _tmp_file_info_array = [];
         for (let i = 0; i < child_filename_array.length; i++) {
+            let _child_filename = child_filename_array[i];
             let _tmp_file_info = {
-                'filename': child_filename_array[i],
+                'filename': _child_filename,
+                'filepath': join_path([_parent, _child_filename]),
             };
 
             _tmp_file_info_array.push(_tmp_file_info);
@@ -1455,7 +1650,7 @@ function next_image(
     }
 
     // valid_image_filepath_info_array = sort_filename_array_method0(valid_image_filepath_info_array);
-    valid_image_filepath_info_array = sort_filename_by_first_found_integer_strip_extension_push_invalid_basename_at_the_end(valid_image_filepath_info_array);
+    valid_image_filepath_info_array = global_sort_file_info_array(valid_image_filepath_info_array);
     let current_showing_image_index = -1;
     for (let i = 0; i < valid_image_filepath_info_array.length; i++) {
         let image_filepath_info = valid_image_filepath_info_array[i];
@@ -1671,7 +1866,7 @@ function show_next_directory(backward) {
         _tmp_file_info_array.push(_tmp_file_info);
     }
 
-    _tmp_file_info_array = sort_filename_by_first_found_integer_strip_extension_push_invalid_basename_at_the_end(_tmp_file_info_array);
+    _tmp_file_info_array = global_sort_file_info_array(_tmp_file_info_array);
     let _tmp_child_filename_array = [];
     for (let i = 0; i < _tmp_file_info_array.length; i++) {
         let _tmp_file_info = _tmp_file_info_array[i];
@@ -1842,7 +2037,7 @@ function generate_listing_dom(path_data_array) {
                     _tmp_file_info_array.push(_tmp_file_info);
                 }
 
-                _tmp_file_info_array = sort_filename_by_first_found_integer_strip_extension_push_invalid_basename_at_the_end(_tmp_file_info_array);
+                _tmp_file_info_array = global_sort_file_info_array(_tmp_file_info_array);
                 let _tmp_child_filename_array = [];
                 for (let i = 0; i < _tmp_file_info_array.length; i++) {
                     let _tmp_file_info = _tmp_file_info_array[i];
@@ -2114,7 +2309,7 @@ function _next_image3() {
     }
 
     // valid_image_filepath_info_array = sort_filename_array_method0(valid_image_filepath_info_array);
-    valid_image_filepath_info_array = sort_filename_by_first_found_integer_strip_extension_push_invalid_basename_at_the_end(valid_image_filepath_info_array);
+    valid_image_filepath_info_array = global_sort_file_info_array(valid_image_filepath_info_array);
 
     let current_showing_image_index = -1;
     for (let i = 0; i < valid_image_filepath_info_array.length; i++) {
@@ -2215,7 +2410,7 @@ document.body.addEventListener('keydown', function (event) {
     //     // Ctrl+Z was pressed, execute your undo code
     // }
 
-    if (event.ctrlKey && (event.key === 'n')){
+    if (event.ctrlKey && (event.key === 'n')) {
         create_new_window();
         event.preventDefault();
         return;
@@ -2427,4 +2622,45 @@ if (read_next_image_to_cache_in_ram_checkbox == null) {
     read_next_image_to_cache_in_ram_checkbox.addEventListener('change', function (event) {
         state.read_next_image_to_cache_in_ram = read_next_image_to_cache_in_ram_checkbox.checked;
     });
+}
+
+let sorting_method_container = document.getElementById('sorting_method_container');
+if (sorting_method_container == null) {
+    console.error('sorting_method_container is null');
+} else {
+    let sorting_method_info_arr = [
+        'SORTING_METHOD_NONE',
+        'SORTING_METHOD_FILENAME',
+        'SORTING_METHOD_FILESIZE',
+        'SORTING_METHOD_GROUP_BY_EXTENSION_AND_SORT_BY_FILENAME',
+        'SORTING_METHOD_IGNORE_EXTENSION_AND_SORT_BY_NUMBER',
+        'SORTING_METHOD_GROUP_BY_FILE_TYPE_AND_SORT_BY_FILENAME',
+        'SORTING_METHOD_MODIFICATION_TIME',
+        'SORTING_METHOD_CREATION_TIME',
+        'SORTING_METHOD_IGNORE_EXTENSION_AND_SORT_BY_BASENAME',
+        'SORTING_METHOD_FIRST_FOUND_INT',
+    ];
+
+    for (let i = 0; i < sorting_method_info_arr.length; i++) {
+        let sorting_method_text = sorting_method_info_arr[i];
+        let btn = document.createElement('input');
+        btn.type = 'radio';
+        btn.name = 'sorting_method_radio';
+        btn.id = sorting_method_text;
+
+        btn.addEventListener('click', function () {
+            console.debug(arguments);
+            state.sorting_method = sorting_method_text;
+        });
+
+        let label = document.createElement('label');
+        label.setAttribute('for', sorting_method_text);
+        label.textContent = sorting_method_text;
+
+        let sub_div = document.createElement('div');
+        sub_div.appendChild(btn);
+        sub_div.appendChild(label);
+
+        sorting_method_container.appendChild(sub_div);
+    }
 }
