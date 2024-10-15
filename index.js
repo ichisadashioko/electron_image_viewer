@@ -43,19 +43,7 @@ function create_new_window() {
     });
 }
 
-
-const SORTING_METHOD_NONE = 0;
-const SORTING_METHOD_FILENAME = 1;
-const SORTING_METHOD_FILESIZE = 2;
-const SORTING_METHOD_GROUP_BY_EXTENSION_AND_SORT_BY_FILENAME = 3;
-const SORTING_METHOD_IGNORE_EXTENSION_AND_SORT_BY_NUMBER = 4;
-const SORTING_METHOD_GROUP_BY_FILE_TYPE_AND_SORT_BY_FILENAME = 5;
-const SORTING_METHOD_MODIFICATION_TIME = 6;
-const SORTING_METHOD_CREATION_TIME = 7;
-const SORTING_METHOD_IGNORE_EXTENSION_AND_SORT_BY_BASENAME = 8;
-const SORTING_METHOD_FIRST_FOUND_INT = 9;
-
-GLOBAL_SORTING_METHOD_ARRARY = [
+var GLOBAL_SORTING_METHOD_ARRARY = [
     'SORTING_METHOD_NONE',
     'SORTING_METHOD_FILENAME',
     'SORTING_METHOD_FILESIZE',
@@ -352,9 +340,9 @@ function sort_file_info_array_by_sorting_method(file_info_array, sorting_method)
 
     let retval = file_info_array;
 
-    if (sorting_method === SORTING_METHOD_NONE) {
+    if (sorting_method === 'SORTING_METHOD_NONE') {
         // TODO
-    } else if (sorting_method === SORTING_METHOD_IGNORE_EXTENSION_AND_SORT_BY_NUMBER) {
+    } else if (sorting_method === 'SORTING_METHOD_IGNORE_EXTENSION_AND_SORT_BY_NUMBER') {
         retval = global_sort_file_info_array(file_info_array);
     } else {
         // TODO
@@ -1277,7 +1265,7 @@ function next_image_in_top_level_location(input_dict) {
 
     if (default_sorting_method == null) {
         // default_sorting_method = SORTING_METHOD_NONE;
-        default_sorting_method = SORTING_METHOD_IGNORE_EXTENSION_AND_SORT_BY_NUMBER;
+        default_sorting_method = 'SORTING_METHOD_IGNORE_EXTENSION_AND_SORT_BY_NUMBER';
     }
 
     if (!check_current_location) {
@@ -1409,7 +1397,7 @@ function next_image_in_top_level_location(input_dict) {
             }
         }
 
-        if (sorting_method === SORTING_METHOD_NONE) {
+        if (sorting_method === 'SORTING_METHOD_NONE') {
             // TODO
         } else {
             // TODO
@@ -2628,18 +2616,7 @@ let sorting_method_container = document.getElementById('sorting_method_container
 if (sorting_method_container == null) {
     console.error('sorting_method_container is null');
 } else {
-    let sorting_method_info_arr = [
-        'SORTING_METHOD_NONE',
-        'SORTING_METHOD_FILENAME',
-        'SORTING_METHOD_FILESIZE',
-        'SORTING_METHOD_GROUP_BY_EXTENSION_AND_SORT_BY_FILENAME',
-        'SORTING_METHOD_IGNORE_EXTENSION_AND_SORT_BY_NUMBER',
-        'SORTING_METHOD_GROUP_BY_FILE_TYPE_AND_SORT_BY_FILENAME',
-        'SORTING_METHOD_MODIFICATION_TIME',
-        'SORTING_METHOD_CREATION_TIME',
-        'SORTING_METHOD_IGNORE_EXTENSION_AND_SORT_BY_BASENAME',
-        'SORTING_METHOD_FIRST_FOUND_INT',
-    ];
+    let sorting_method_info_arr = GLOBAL_SORTING_METHOD_ARRARY;
 
     for (let i = 0; i < sorting_method_info_arr.length; i++) {
         let sorting_method_text = sorting_method_info_arr[i];
@@ -2682,5 +2659,45 @@ if (popup_opacity_slider == null) {
         }
 
         show_popup_container.style.background = `rgba(0,0,0,${opacity_value})`;
+    });
+}
+
+let button_next_go_around = document.getElementById('button_next_go_around');
+if (button_next_go_around == null) {
+    console.error('button_next_go_around is null');
+} else {
+    button_next_go_around.addEventListener('click', function () {
+        console.debug(arguments);
+        show_next_directory(false);
+    });
+}
+
+let button_previous_go_around = document.getElementById('button_previous_go_around');
+if (button_previous_go_around == null) {
+    console.error('button_previous_go_around is null');
+} else {
+    button_previous_go_around.addEventListener('click', function () {
+        console.debug(arguments);
+        show_next_directory(true);
+    });
+}
+
+let button_next_force = document.getElementById('button_next_force');
+if (button_next_force == null) {
+    console.error('button_next_force is null');
+} else {
+    button_next_force.addEventListener('click', function () {
+        console.debug(arguments);
+        next_image2(false);
+    });
+}
+
+let button_previous_force = document.getElementById('button_previous_force');
+if (button_previous_force == null) {
+    console.error('button_previous_force is null');
+} else {
+    button_previous_force.addEventListener('click', function () {
+        console.debug(arguments);
+        next_image2(true);
     });
 }

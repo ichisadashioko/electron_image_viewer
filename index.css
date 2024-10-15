@@ -160,3 +160,36 @@ body {
     -webkit-filter: invert(1);
     filter: invert(1);
 }
+
+#left_button_group,
+#right_button_group {
+    position: fixed;
+    bottom: 10px;
+    z-index: 16;
+    opacity: 0;
+}
+
+#left_button_group {
+    left: 0;
+}
+
+#right_button_group {
+    right: 0;
+}
+
+#right_button_group>button,
+#left_button_group>button {
+    color: #0f0;
+    /* background-color: #000; */
+    background-color: rgba(0, 0, 0, 0);
+    font-size: large;
+    display: block;
+    width: 100%;
+    border: unset;
+    padding: 5px;
+}
+
+#left_button_group:hover,
+#right_button_group:hover {
+    opacity: 0.5;
+}
