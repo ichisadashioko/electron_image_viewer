@@ -2701,3 +2701,14 @@ if (button_previous_force == null) {
         next_image2(true);
     });
 }
+
+let toggle_full_screen_button = document.getElementById('toggle_full_screen');
+if (toggle_full_screen_button == null) {
+    console.error('toggle_full_screen is null');
+} else {
+    toggle_full_screen_button.addEventListener('click', function () {
+        console.debug(arguments);
+        let window = electron.remote.getCurrentWindow();
+        window.setFullScreen(!window.isFullScreen());
+    });
+}
