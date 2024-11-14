@@ -71,6 +71,9 @@ var state = {
     double_page_file_info2: null,
 
     sorting_method: 'SORTING_METHOD_NONE',
+
+    cache_file_listing: false,
+    current_file_listing_cache: null,
 };
 
 var GLOBAL_LISTING_LOCATION_ARRAY = [];
@@ -1630,7 +1633,20 @@ function next_image(
         return;
     }
 
-    let valid_image_filepath_info_array = listing_valid_image_files(current_showing_image_directory);
+    let valid_image_filepath_info_array = null;
+    if (state.cache_file_listing) {
+        if (state.current_file_listing_cache != null) {
+            valid_image_filepath_info_array = state.current_file_listing_cache;
+        }
+    }
+
+    if (valid_image_filepath_info_array == null) {
+        valid_image_filepath_info_array = listing_valid_image_files(current_showing_image_directory);
+        if (state.cache_file_listing) {
+            state.current_file_listing_cache = valid_image_filepath_info_array;
+        }
+    }
+
 
     if (valid_image_filepath_info_array.length == 0) {
         console.log('no valid image found');
@@ -2710,5 +2726,15 @@ if (toggle_full_screen_button == null) {
         console.debug(arguments);
         let window = electron.remote.getCurrentWindow();
         window.setFullScreen(!window.isFullScreen());
+    });
+}
+
+let cache_file_listing_input = document.getElementById('cache_file_listing');
+if (cache_file_listing_input == null) {
+    console.error('cache_file_listing_input is null');
+} else {
+    cache_file_listing_input.addEventListener('change', function () {
+        console.debug(arguments);
+        state.cache_file_listing = cache_file_listing_input.checked;
     });
 }

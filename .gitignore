@@ -11,3 +11,5 @@ assets
 *.pickle
 *.gz
 *.txt
+styling_dev
+download_electron_binaries
