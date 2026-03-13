@@ -135,6 +135,7 @@ function createWindow() {
             nativeWindowOpen: true,
             devTools: true,
             autoHideMenuBar: true,
+            webSecurity: false,
         },
     });
 

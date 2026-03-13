@@ -43,7 +43,7 @@ function create_new_window() {
     });
 }
 
-var GLOBAL_SORTING_METHOD_ARRARY = [
+var GLOBAL_SORTING_METHOD_ARRAY = [
     'SORTING_METHOD_NONE',
     'SORTING_METHOD_FILENAME',
     'SORTING_METHOD_FILESIZE',
@@ -54,6 +54,9 @@ var GLOBAL_SORTING_METHOD_ARRARY = [
     'SORTING_METHOD_CREATION_TIME',
     'SORTING_METHOD_IGNORE_EXTENSION_AND_SORT_BY_BASENAME',
     'SORTING_METHOD_FIRST_FOUND_INT',
+    'SORTING_METHOD_PIXIV_GROUP_SORT_BY_GROUP_ID',
+    'SORTING_METHOD_PIXIV_GROUP_SORT_BY_MTIME',
+    'SORTING_METHOD_PIXIV_GROUP_SORT_BY_CTIME',
 ];
 
 var state = {
@@ -737,6 +740,204 @@ function sort_filename_by_mtime(file_info_array) {
     return retval_arr;
 }
 
+function sort_file_info_array_by_ctime(file_info_array) {
+    if (file_info_array == null) {
+        return;
+    }
+
+    if (typeof (file_info_array) !== 'object') {
+        return file_info_array;
+    }
+
+    if (typeof (file_info_array.length) !== 'number') {
+        return file_info_array;
+    }
+
+    if (file_info_array.length < 2) {
+        return file_info_array;
+    }
+
+    let _tmp_file_info_array = [];
+    for (let i = 0; i < file_info_array.length; i++) {
+        let file_info = file_info_array[i];
+        let filename = file_info['filename'];
+        let filepath = file_info['filepath'];
+
+        let mtime = 0;
+        if (typeof (filepath) === 'string') {
+            if (fs.existsSync(filepath)) {
+                let file_stat = fs.statSync(filepath);
+                mtime = file_stat.ctimeMs;
+            }
+        }
+
+
+        let _tmp_file_info = {
+            'file_info': file_info,
+            'mtime': mtime,
+        };
+
+        _tmp_file_info_array.push(_tmp_file_info);
+    }
+
+    _tmp_file_info_array.sort(function (a, b) {
+        let a_key = a['mtime'];
+        let b_key = b['mtime'];
+        if (a_key < b_key) {
+            return -1;
+        } else if (a_key > b_key) {
+            return 1;
+        } else {
+            return 0;
+        }
+    });
+
+    let retval_arr = [];
+    for (let i = 0; i < _tmp_file_info_array.length; i++) {
+        let file_info = _tmp_file_info_array[i].file_info;
+        retval_arr.push(file_info);
+    }
+
+    return retval_arr;
+}
+function is_numeric(input_str) {
+    if (typeof (input_str) !== 'string') {
+        return false;
+    }
+
+    if (input_str.length == 0) {
+        return false;
+    }
+
+    for (let i = 0; i < input_str.length; i++) {
+        let _c = input_str.charCodeAt(i);
+        if (_c < 48) {
+            return false;
+        }
+
+        if (_c > 57) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+function sort_file_info_array_by_pixiv_group_mtime(file_info_array) {
+    if (file_info_array == null) {
+        return;
+    }
+
+    if (typeof (file_info_array) !== 'object') {
+        return file_info_array;
+    }
+
+    if (typeof (file_info_array.length) !== 'number') {
+        return file_info_array;
+    }
+
+    if (file_info_array.length < 2) {
+        return file_info_array;
+    }
+
+    let _tmp_pixiv_group_map = {};
+    let _tmp_non_pixiv_file_info_arr = [];
+
+    for (let i = 0; i < file_info_array.length; i++) {
+        let file_info = file_info_array[i];
+        let filename = file_info['filename'];
+        let filepath = file_info['filepath'];
+
+        let _parts = filename.split('.');
+        if (_parts.length !== 2) {
+            _tmp_non_pixiv_file_info_arr.push(file_info);
+            continue;
+        }
+
+        let basename = _parts[0];
+        _parts = basename.split('_');
+        if (_parts.length !== 2) {
+            _tmp_non_pixiv_file_info_arr.push(file_info);
+            continue;
+        }
+
+        if (_parts[1].length < 2) {
+            _tmp_non_pixiv_file_info_arr.push(file_info);
+            continue;
+        }
+
+        if (!_parts[1].startsWith('p')) {
+            _tmp_non_pixiv_file_info_arr.push(file_info);
+            continue;
+        }
+
+        let gallery_id = _parts[0];
+        let page_number = _parts[1].substring(1);
+
+        if (!is_numeric(gallery_id)) {
+            _tmp_non_pixiv_file_info_arr.push(file_info);
+            continue;
+        }
+
+        if (!is_numeric(page_number)) {
+            _tmp_non_pixiv_file_info_arr.push(file_info);
+            continue;
+        }
+
+        page_number = parseInt(page_number);
+        if (_tmp_pixiv_group_map[gallery_id] == null) {
+            _tmp_pixiv_group_map[gallery_id] = [];
+        }
+
+        let mtime = 0;
+        if (typeof (filepath) === 'string') {
+            if (fs.existsSync(filepath)) {
+                let file_stat = fs.statSync(filepath);
+                mtime = file_stat.ctimeMs;
+            }
+        }
+
+        _tmp_pixiv_group_map[gallery_id].push({
+            'file_info': file_info,
+            'page_number': page_number,
+            'mtime': mtime,
+        });
+    }
+
+    let _tmp_pixiv_group_arr = [];
+    for (let gallery_id in _tmp_pixiv_group_map) {
+        let _tmp_file_info_arr = _tmp_pixiv_group_map[gallery_id];
+        let _group_mtime = _tmp_file_info_arr[0].mtime;
+        for (let i = 0; i < _tmp_file_info_arr.length; i++) {
+            _group_mtime = Math.max(_group_mtime, _tmp_file_info_arr[i].mtime);
+        }
+
+        _tmp_pixiv_group_arr.push({
+            'gallery_id': gallery_id,
+            'mtime': _group_mtime,
+            'tmp_file_info_arr': _tmp_file_info_arr,
+        })
+    }
+
+    _tmp_pixiv_group_arr.sort(function (a, b) {
+        return (a.mtime - b.mtime);
+    });
+
+    let _tmp_pixiv_file_info_arr = [];
+    for (let i = 0; i < _tmp_pixiv_group_arr.length; i++) {
+        let _group_tmp_file_info_arr = _tmp_pixiv_group_arr[i].tmp_file_info_arr;
+        _group_tmp_file_info_arr.sort(function (a, b) {
+            return (a.page_number - b.page_number);
+        })
+
+        for (let file_idx = 0; file_idx < _group_tmp_file_info_arr.length; file_idx++) {
+            _tmp_pixiv_file_info_arr.push(_group_tmp_file_info_arr[file_idx].file_info)
+        }
+    }
+
+    return _tmp_pixiv_file_info_arr.concat(_tmp_non_pixiv_file_info_arr);
+}
+
 function global_sort_file_info_array(file_info_array) {
     if (state.sorting_method === 'SORTING_METHOD_NONE') {
         return file_info_array;
@@ -751,13 +952,17 @@ function global_sort_file_info_array(file_info_array) {
     } else if (state.sorting_method === 'SORTING_METHOD_GROUP_BY_FILE_TYPE_AND_SORT_BY_FILENAME') {
         return file_info_array;
     } else if (state.sorting_method === 'SORTING_METHOD_CREATION_TIME') {
-        return file_info_array;
+        return sort_file_info_array_by_ctime(file_info_array);
     } else if (state.sorting_method === 'SORTING_METHOD_MODIFICATION_TIME') {
         return sort_filename_by_mtime(file_info_array);
     } else if (state.sorting_method === 'SORTING_METHOD_IGNORE_EXTENSION_AND_SORT_BY_BASENAME') {
         return sort_filename_array_method0(file_info_array);
     } else if (state.sorting_method === 'SORTING_METHOD_FIRST_FOUND_INT') {
         return sort_filename_by_first_found_integer_strip_extension_push_invalid_basename_at_the_end(file_info_array);
+    } else if (state.sorting_method === 'SORTING_METHOD_PIXIV_GROUP_SORT_BY_CTIME') {
+        return file_info_array;
+    } else if (state.sorting_method === 'SORTING_METHOD_PIXIV_GROUP_SORT_BY_MTIME') {
+        return sort_file_info_array_by_pixiv_group_mtime(file_info_array);
     } else {
         return file_info_array;
     }
@@ -1635,13 +1840,23 @@ function next_image(
 
     let valid_image_filepath_info_array = null;
     if (state.cache_file_listing) {
-        if (state.current_file_listing_cache != null) {
+        // if (state.current_file_listing_cache != null) {
             valid_image_filepath_info_array = state.current_file_listing_cache;
-        }
+        // }
     }
 
     if (valid_image_filepath_info_array == null) {
         valid_image_filepath_info_array = listing_valid_image_files(current_showing_image_directory);
+
+        if (valid_image_filepath_info_array.length == 0) {
+            console.log('no valid image found');
+            return;
+        }
+
+        // valid_image_filepath_info_array = sort_filename_array_method0(valid_image_filepath_info_array);
+        valid_image_filepath_info_array = global_sort_file_info_array(valid_image_filepath_info_array);
+        state.current_file_listing_cache = valid_image_filepath_info_array;
+
         if (state.cache_file_listing) {
             state.current_file_listing_cache = valid_image_filepath_info_array;
         }
@@ -1654,7 +1869,7 @@ function next_image(
     }
 
     // valid_image_filepath_info_array = sort_filename_array_method0(valid_image_filepath_info_array);
-    valid_image_filepath_info_array = global_sort_file_info_array(valid_image_filepath_info_array);
+    // valid_image_filepath_info_array = global_sort_file_info_array(valid_image_filepath_info_array);
     let current_showing_image_index = -1;
     for (let i = 0; i < valid_image_filepath_info_array.length; i++) {
         let image_filepath_info = valid_image_filepath_info_array[i];
@@ -2398,6 +2613,21 @@ function toggle_popup_container_visibility() {
 
 // download image from ftp url
 
+let preview_panel = document.getElementById('preview_view');
+if (preview_panel == null) {
+    console.log('preview panel not found');
+} else {
+    preview_panel.addEventListener('wheel', function (event) {
+        console.debug(arguments);
+        event.preventDefault();
+        if (event.deltaY > 0) {
+            next_image(false);
+        } else {
+            next_image(true);
+        }
+    });
+}
+
 document.body.addEventListener('keydown', function (event) {
     // Check if the event was triggered by a text input element
     const isTextInput = ['INPUT', 'TEXTAREA', 'CONTENTEDITABLE'].includes(event.target.tagName);
@@ -2632,7 +2862,7 @@ let sorting_method_container = document.getElementById('sorting_method_container
 if (sorting_method_container == null) {
     console.error('sorting_method_container is null');
 } else {
-    let sorting_method_info_arr = GLOBAL_SORTING_METHOD_ARRARY;
+    let sorting_method_info_arr = GLOBAL_SORTING_METHOD_ARRAY;
 
     for (let i = 0; i < sorting_method_info_arr.length; i++) {
         let sorting_method_text = sorting_method_info_arr[i];
@@ -2737,4 +2967,18 @@ if (cache_file_listing_input == null) {
         console.debug(arguments);
         state.cache_file_listing = cache_file_listing_input.checked;
     });
+}
+
+let button_skip_next = document.getElementById('button_skip_next');
+if (button_skip_next == null) {
+    console.error('button_skip_next is null');
+} else {
+    // TODO
+}
+
+let button_skip_previous = document.getElementById('button_skip_previous');
+if (button_skip_previous == null) {
+    console.error('button_skip_previous is null');
+} else {
+    // TODO
 }
