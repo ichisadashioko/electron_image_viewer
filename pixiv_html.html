@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html>
+
+<head>
+    <meta charset="UTF-8">
+    <link rel="stylesheet" href="index.css">
+</head>
+
+<body>
+    <div id="root">
+        <div id="show_popup_container" class="hidden">show_popup_container</div>
+        <div id="popup_container">
+            <div class="section_container">
+                <input id="add_location_input" type="text" placeholder="add location" class="ui_text">
+                <button id="add_location_button" class="ui_text">add location</button>
+                <button id="hide_popup_button" class="ui_text">hide</button>
+            </div>
+            <div class="section_container">
+                <input type="range" min="0" max="100" value="10" id="popup_opacity_slider">
+            </div>
+            <div class="section_container">
+                <button id="toggle_full_screen">toggle_full_screen</button>
+            </div>
+            <div class="section_container">
+                <div>
+                    <input type="number" name="skip_count_input" id="skip_count_input">
+                    <label for="skip_count_input" class="ui_text">skip_count_input</label>
+                    <button id="button_skip_next">NEXT</button>
+                    <button id="button_skip_previous">PREVIOUS</button>
+                </div>
+            </div>
+            <div class="section_container" id="sorting_method_container"> </div>
+            <div class="section_container">
+                <div>
+                    <input type="checkbox" name="use_next_image2_fallback" id="use_next_image2_fallback">
+                    <label for="use_next_image2_fallback" class="ui_text">use next image2 fallback</label>
+                </div>
+                <div>
+                    <input type="checkbox" name="loop_images_in_current_directory" id="loop_images_in_current_directory">
+                    <label for="loop_images_in_current_directory" class="ui_text">loop_images_in_current_directory</label>
+                </div>
+                <div>
+                    <input type="checkbox" name="read_next_image_to_cache_in_ram" id="read_next_image_to_cache_in_ram">
+                    <label for="read_next_image_to_cache_in_ram" class="ui_text">read_next_image_to_cache_in_ram</label>
+                </div>
+                <div>
+                    <input type="checkbox" name="cache_file_listing" id="cache_file_listing">
+                    <label for="cache_file_listing" class="ui_text">cache_file_listing</label>
+                </div>
+            </div>
+            <div id="listing_view">
+                <p class="ui_text"> listing_view </p>
+            </div>
+        </div>
+        <div id="preview_view" class="ui_text">preview_view</div>
+        <div id="reader_view" class="ui_text" style="display: none;">reader_view</div>
+        <div id="left_button_group">
+            <button id="button_previous_force">P2</button>
+            <button id="button_previous_go_around">P1</button>
+        </div>
+        <div id="right_button_group">
+            <button id="button_next_force">N2</button>
+            <button id="button_next_go_around">N1</button>
+        </div>
+    </div>
+    <script src="pixiv_index.js"></script>
+</body>
+
+</html>
