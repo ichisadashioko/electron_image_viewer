@@ -193,3 +193,14 @@ body {
 #right_button_group:hover {
     opacity: 0.5;
 }
+
+button {
+    background-color: #222222;
+    color: #00ff00;
+    border-color: #fff;
+}
+
+#skip_count_input {
+    background-color: #222222;
+    color: #00ff00;
+}

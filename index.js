@@ -1626,6 +1626,17 @@ function next_image_in_top_level_location(input_dict) {
             return;
         }
 
+        if (state_skip) {
+            state_skip = false;
+            if (backward) {
+                current_idx -= skip_count;
+            } else {
+                current_idx += skip_count;
+            }
+
+            current_idx = Math.max(0, Math.min(current_idx, child_filename_array.length - 1));
+        }
+
         let found_location = null;
 
         if (backward) {
@@ -1841,7 +1852,7 @@ function next_image(
     let valid_image_filepath_info_array = null;
     if (state.cache_file_listing) {
         // if (state.current_file_listing_cache != null) {
-            valid_image_filepath_info_array = state.current_file_listing_cache;
+        valid_image_filepath_info_array = state.current_file_listing_cache;
         // }
     }
 
@@ -1881,6 +1892,16 @@ function next_image(
 
     let next_image_idx1 = -1;
     let next_image_idx2 = -1;
+
+    if (state_skip) {
+        if (backward) {
+            current_showing_image_index -= skip_count;
+        } else {
+            current_showing_image_index += skip_count;
+        }
+
+        current_showing_image_index = Math.max(0, Math.min(current_showing_image_index, valid_image_filepath_info_array.length - 1));
+    }
 
     if (current_showing_image_index == -1) {
         console.log('current showing image not found');
@@ -2969,16 +2990,55 @@ if (cache_file_listing_input == null) {
     });
 }
 
+var state_skip = false;
+var skip_count = 0;
+function skip_next_image(backward) {
+
+    state_skip = true;
+    try {
+        let skip_count_input = document.getElementById('skip_count_input');
+        if (skip_count_input == null) {
+            console.error('skip_count_input is null');
+            return;
+        }
+
+        let skip_count_value = parseInt(skip_count_input.value);
+        if (isNaN(skip_count_value)) {
+            console.error('invalid skip count value');
+            return;
+        }
+
+        if (skip_count_value === 0) {
+            console.error('skip count value cannot be 0');
+            return;
+        }
+
+        skip_count = skip_count_value;
+        next_image(backward);
+    } catch (error) {
+        console.error(error);
+    } finally {
+        state_skip = false;
+    }
+}
+
 let button_skip_next = document.getElementById('button_skip_next');
 if (button_skip_next == null) {
     console.error('button_skip_next is null');
 } else {
     // TODO
+    button_skip_next.addEventListener('click', function () {
+        console.debug(arguments);
+        skip_next_image(false);
+    });
 }
 
 let button_skip_previous = document.getElementById('button_skip_previous');
 if (button_skip_previous == null) {
     console.error('button_skip_previous is null');
 } else {
-    // TODO
+    button_skip_previous.addEventListener('click', function () {
+        console.debug(arguments);
+        skip_next_image(true);
+    });
 }
