@@ -57,6 +57,7 @@ var GLOBAL_SORTING_METHOD_ARRAY = [
     'SORTING_METHOD_PIXIV_GROUP_SORT_BY_GROUP_ID',
     'SORTING_METHOD_PIXIV_GROUP_SORT_BY_MTIME',
     'SORTING_METHOD_PIXIV_GROUP_SORT_BY_CTIME',
+    'SORTING_METHOD_BY_INT_GROUPS',
 ];
 
 var state = {
@@ -963,9 +964,67 @@ function global_sort_file_info_array(file_info_array) {
         return file_info_array;
     } else if (state.sorting_method === 'SORTING_METHOD_PIXIV_GROUP_SORT_BY_MTIME') {
         return sort_file_info_array_by_pixiv_group_mtime(file_info_array);
+    } else if (state.sorting_method === 'SORTING_METHOD_BY_INT_GROUPS') {
+        return sort_file_info_array_by_int_groups(file_info_array);
     } else {
         return file_info_array;
     }
+}
+
+function sort_file_info_array_by_int_groups(file_info_array) {
+    let retval = [];
+    let tmp_array = [];
+    for (let i = 0; i < file_info_array.length; i++) {
+        let file_info = file_info_array[i];
+        let filename = file_info['filename'];
+        let basename = path.basename(filename);
+        let int_list = (basename.match(/\d+/g) || []).map(Number);
+        tmp_array.push({
+            'key': int_list,
+            'value': file_info,
+        });
+    }
+
+    tmp_array.sort(function (a, b) {
+        let a_int_list = a['key'];
+        let b_int_list = b['key'];
+        let a_int_count = a_int_list.length;
+        let b_int_count = b_int_list.length;
+        let min_int_count = Math.min(a_int_count, b_int_count);
+
+        for (let i = 0; i < min_int_count; i++) {
+            let a_int = a_int_list[i];
+            let b_int = b_int_list[i];
+            if (a_int < b_int) {
+                return -1;
+            } else if (a_int > b_int) {
+                return 1;
+            }
+        }
+
+        if (a_int_count < b_int_count) {
+            return -1;
+        } else if (a_int_count > b_int_count) {
+            return 1;
+        }
+
+        return 0;
+
+        // if (a_key < b_key) {
+        //     return -1;
+        // } else if (a_key > b_key) {
+        //     return 1;
+        // } else {
+        //     return 0;
+        // }
+    });
+
+    for (let i = 0; i < tmp_array.length; i++) {
+        let tmp = tmp_array[i];
+        retval.push(tmp['value']);
+    }
+
+    return retval;
 }
 
 /**
