@@ -4,5 +4,10 @@
   "main": "main.js",
   "dependencies": {
     "electron": "9.4.4"
+  },
+  "scripts": {
+    "start": "electron .",
+    "start:pixiv": "electron . --profile=pixiv",
+    "test": "node --test"
   }
 }

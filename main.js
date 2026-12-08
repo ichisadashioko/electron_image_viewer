@@ -2,6 +2,9 @@ const fs = require('fs');
 const path = require('path');
 const electron = require('electron');
 
+const { open_viewer_window } = require('./lib/window');
+const { get_profile, get_profile_name } = require('./lib/profiles');
+
 const default_chromium_user_data_path = path.join(__dirname, 'chromium_user_data');
 // Read every file in the user data folder once so the OS caches them in RAM.
 const READ_CHUNK_SIZE = 20 * 1024 * 1024;
@@ -40,43 +43,13 @@ console.log('done caching user data files');
 
 electron.app.setPath('userData', default_chromium_user_data_path);
 
-function createWindow() {
-    let browser_window = new electron.BrowserWindow({
-        width: 1600,
-        height: 900,
-        show: false,
-        webPreferences: {
-            plugins: true,
-            contextIsolation: false,
-            nodeIntegration: true,
-            nodeIntegrationInWorker: true,
-            enableRemoteModule: true,
-            backgroundThrottling: false,
-            nativeWindowOpen: true,
-            devTools: true,
-            autoHideMenuBar: true,
-        },
-    });
+const profile = get_profile(get_profile_name(process.argv, process.env));
 
-    // Hide the menu bar when in full screen mode
-    browser_window.on('enter-full-screen', function () {
-        browser_window.setMenuBarVisibility(false);
-    })
-
-    // Show the menu bar when exiting full screen mode
-    browser_window.on('leave-full-screen', function () {
-        browser_window.setMenuBarVisibility(true);
-    })
-
-    browser_window.loadFile('index.html');
-
-    browser_window.once('ready-to-show', function () {
-        browser_window.show();
-    });
-}
+// keep a reference so the window is not garbage collected
+const browser_window_arr = [];
 
 electron.app.whenReady().then(function () {
-    createWindow();
+    browser_window_arr.push(open_viewer_window(electron.BrowserWindow, profile));
 });
 
 // quitting the app when no windows are open on non-macOS platforms

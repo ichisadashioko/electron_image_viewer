@@ -28,3 +28,23 @@
 
 - I would love to build native app in C, however it would take a lot of time. I want to build it quickly to replace OpenComic so I decided to use Electron.
 - Use `/` internally as path separator. Convert to platform specific path separator when calling `fs` related functions.
+
+# usage
+
+- `npm start` – run the viewer. `npm run start:pixiv` – run with the pixiv profile (`lib/profiles.js`).
+- `npm test` – unit tests (plain `node --test`, no dependencies).
+
+# keybindings
+
+Defaults live in `lib/keybindings.js`. Override them in `user_data/keybindings.json` (VSCode style, comments allowed):
+
+```jsonc
+[
+    { "key": "space", "command": "nav.next" },                      // add a binding
+    { "key": "right", "command": "-nav.next" },                     // remove a default binding
+    { "key": "j", "command": "nav.next_force", "when": "double_page" }, // only while a state flag is set
+    { "key": "ctrl+shift+n", "command": "window.new" }
+]
+```
+
+The last matching binding wins. Run `keybindings.reload` (bind it to a key) to re-read the file. Every command is registered in one place (the `commands` block in `index.js`); buttons use `data-command="..."` in `index.html`.
