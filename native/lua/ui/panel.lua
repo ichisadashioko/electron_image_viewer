@@ -1,7 +1,12 @@
--- The side panel: settings toggles, sorting method, and the expandable location tree.
+-- The side panel: the location tree, settings toggles and the sorting method.
 -- Drawn with the host's immediate-mode API (g.rect / g.text), driven by mouse events.
+--
+-- Large directories: a directory only ever contributes `page_size` rows. When the reader scrolls to
+-- the "more above/below" row at the edge of its window, the window slides by `step` entries.
+-- Listings are read once per expansion and dropped when the directory is collapsed.
 local path = require('lib.path')
 local sorting = require('lib.sorting')
+local windowed = require('lib.windowed')
 
 local M = {}
 
@@ -27,36 +32,63 @@ local COLOR = {
     background = 0x000000DD,
     hover = 0x00FF0033,
     heading = 0x888888FF,
+    more = 0x888888FF,
     text = 0xFFFFFFFF,
     accent = 0x00FF00FF,
 }
 
 --- @param app table { state, host, commands, sort_methods }
-function M.new(app)
-    local panel = { visible = false, scroll = 0, expanded = {}, mouse_x = -1, mouse_y = -1 }
+--- @param options table|nil { page_size, step }
+function M.new(app, options)
+    options = options or {}
+    local page_size = options.page_size or windowed.PAGE_SIZE
+    local step = options.step or windowed.STEP
+
+    local panel = { visible = false, scroll = 0, expanded = {}, dirs = {}, mouse_x = -1, mouse_y = -1 }
     local state, host = app.state, app.host
 
     local function bounds(width, height)
         return 0, 0, math.floor(width * 0.5), math.floor(height * 0.6)
     end
 
-    local function children_of(dir)
-        local infos = {}
-        for _, e in ipairs(host.list_dir(dir) or {}) do
-            infos[#infos + 1] = { filename = e.name, filepath = path.join(dir, e.name), is_dir = e.is_dir, mtime = e.mtime, ctime = e.ctime }
+    --- Sorted children of an expanded directory, read once (names only; paths are built per visible row).
+    local function dir_state(dir)
+        local d = panel.dirs[dir]
+        if d == nil then
+            local infos = {}
+            for _, e in ipairs(host.list_dir(dir) or {}) do
+                infos[#infos + 1] = { filename = e.name, is_dir = e.is_dir, mtime = e.mtime, ctime = e.ctime }
+            end
+            d = { children = sorting.sort(infos, state.sorting_method), offset = 0 }
+            panel.dirs[dir] = d
         end
-        return sorting.sort(infos, state.sorting_method)
+        return d
     end
 
     local function add_tree(rows, location, dir, depth)
-        for _, info in ipairs(children_of(dir)) do
+        local d = dir_state(dir)
+        local win = windowed.window_for(#d.children, d.offset, page_size)
+        d.offset = win.offset
+        local indent = string.rep('  ', depth)
+
+        if win.before > 0 then
+            rows[#rows + 1] = { kind = 'more', dir = dir, direction = 'up', text = string.format('%s^ %d more above', indent, win.before) }
+        end
+
+        for i = win.first, win.last do
+            local info = d.children[i]
+            local child = path.join(dir, info.filename)
             rows[#rows + 1] = {
-                kind = 'node', path = info.filepath, text = string.rep('  ', depth) .. info.filename,
-                is_dir = info.is_dir, root = location, expanded = panel.expanded[info.filepath],
+                kind = 'node', path = child, text = indent .. info.filename,
+                is_dir = info.is_dir, root = location, expanded = panel.expanded[child],
             }
-            if info.is_dir and panel.expanded[info.filepath] then
-                add_tree(rows, location, info.filepath, depth + 1)
+            if info.is_dir and panel.expanded[child] then
+                add_tree(rows, location, child, depth + 1)
             end
+        end
+
+        if win.after > 0 then
+            rows[#rows + 1] = { kind = 'more', dir = dir, direction = 'down', text = string.format('%sv %d more below', indent, win.after) }
         end
     end
 
@@ -88,6 +120,55 @@ function M.new(app)
         panel.scroll = math.max(0, math.min(panel.scroll, max_scroll))
     end
 
+    local function row_index_at(y)
+        return math.floor((y - PADDING + panel.scroll) / ROW_HEIGHT) + 1
+    end
+
+    --- Slide a directory's window; keep the row the reader is looking at where it was on screen.
+    local function shift_window(rows, idx)
+        local row = rows[idx]
+        local d = panel.dirs[row.dir]
+        if d == nil then return false end
+
+        local total = #d.children
+        local next_offset = row.direction == 'down'
+            and windowed.advance(total, d.offset, step, page_size)
+            or windowed.retreat(total, d.offset, step, page_size)
+        if next_offset == d.offset then return false end
+
+        -- the neighbouring entry (next to the edge that was reached) is the anchor
+        local anchor_idx = row.direction == 'down' and idx - 1 or idx + 1
+        local anchor_path = rows[anchor_idx] and rows[anchor_idx].path
+        local screen_y = PADDING + (anchor_idx - 1) * ROW_HEIGHT - panel.scroll
+
+        d.offset = next_offset
+        if anchor_path then
+            for i, r in ipairs(panel.rows()) do
+                if r.path == anchor_path then
+                    panel.scroll = PADDING + (i - 1) * ROW_HEIGHT - screen_y
+                    break
+                end
+            end
+        end
+        return true
+    end
+
+    --- If a "more" row is on screen, load the next window (once per call).
+    function panel.load_more_if_visible(height)
+        local rows = panel.rows()
+        clamp_scroll(#rows, height)
+        local _, _, _, ph = bounds(0, height)
+        local first = row_index_at(0)
+        local last = row_index_at(ph - 1)
+        for idx = math.max(1, first), math.min(#rows, last) do
+            if rows[idx].kind == 'more' and shift_window(rows, idx) then
+                clamp_scroll(#panel.rows(), height)
+                return true
+            end
+        end
+        return false
+    end
+
     function panel.contains(x, y, width, height)
         if not panel.visible then return false end
         local bx, by, bw, bh = bounds(width, height)
@@ -104,29 +185,51 @@ function M.new(app)
 
     function panel.on_wheel(dy, width, height)
         panel.scroll = panel.scroll + (dy > 0 and 1 or -1) * ROW_HEIGHT * 3
-        clamp_scroll(#panel.rows(), height)
+        panel.load_more_if_visible(height)
     end
 
-    local function row_at(rows, y)
-        local idx = math.floor((y - PADDING + panel.scroll) / ROW_HEIGHT) + 1
-        return rows[idx]
+    --- Forget cached listings (the sorting method changed).
+    function panel.invalidate()
+        panel.dirs = {}
+    end
+
+    --- Expanded directories, for a session snapshot.
+    function panel.expanded_list()
+        local out = {}
+        for p in pairs(panel.expanded) do out[#out + 1] = p end
+        table.sort(out)
+        return out
+    end
+
+    function panel.restore(expanded, scroll)
+        panel.expanded = {}
+        for _, p in ipairs(expanded or {}) do panel.expanded[p] = true end
+        panel.dirs = {}
+        panel.scroll = scroll or 0
     end
 
     --- @param ev table { x, y, ctrl }
     function panel.on_click(ev)
-        local row = row_at(panel.rows(), ev.y)
+        local rows = panel.rows()
+        local idx = row_index_at(ev.y)
+        local row = rows[idx]
         if row == nil then return end
 
         if row.kind == 'toggle' then
             app.commands.execute('state.toggle', row.key)
         elseif row.kind == 'sort' then
             app.commands.execute('sort.set', row.method)
+        elseif row.kind == 'more' then
+            shift_window(rows, idx)
         elseif row.kind == 'node' then
             if row.is_dir then
                 if ev.ctrl then
                     app.open_first_image_in(row.path, row.root)
+                elseif panel.expanded[row.path] then
+                    panel.expanded[row.path] = nil
+                    panel.dirs[row.path] = nil -- free the listing; it is read again on expand
                 else
-                    panel.expanded[row.path] = not panel.expanded[row.path] or nil
+                    panel.expanded[row.path] = true
                 end
             elseif path.is_image(row.text) then
                 app.open_image(row.path, row.root)
@@ -145,23 +248,25 @@ function M.new(app)
         g.clip(bx, by, bw, bh)
 
         local max_chars = math.floor((bw - PADDING * 2) / (8 * TEXT_SCALE))
-        for i, row in ipairs(rows) do
+        local first = math.max(1, row_index_at(0))
+        local last = math.min(#rows, row_index_at(bh))
+        for i = first, last do
+            local row = rows[i]
             local y = by + PADDING + (i - 1) * ROW_HEIGHT - panel.scroll
-            if y + ROW_HEIGHT > by and y < by + bh then
-                local hovered = panel.mouse_x >= bx and panel.mouse_x < bx + bw
-                    and panel.mouse_y >= y and panel.mouse_y < y + ROW_HEIGHT
-                if hovered and row.kind ~= 'heading' then
-                    g.rect(bx, y, bw, ROW_HEIGHT, COLOR.hover)
-                end
-
-                local color = COLOR.text
-                if row.kind == 'heading' then color = COLOR.heading
-                elseif row.on or (row.kind == 'node' and row.is_dir) then color = COLOR.accent end
-
-                local prefix = ''
-                if row.kind == 'node' and row.is_dir then prefix = row.expanded and 'v ' or '> ' end
-                g.text(bx + PADDING, y + 2, truncate(prefix .. row.text, max_chars), color, TEXT_SCALE)
+            local hovered = panel.mouse_x >= bx and panel.mouse_x < bx + bw
+                and panel.mouse_y >= y and panel.mouse_y < y + ROW_HEIGHT
+            if hovered and row.kind ~= 'heading' then
+                g.rect(bx, y, bw, ROW_HEIGHT, COLOR.hover)
             end
+
+            local color = COLOR.text
+            if row.kind == 'heading' then color = COLOR.heading
+            elseif row.kind == 'more' then color = COLOR.more
+            elseif row.on or (row.kind == 'node' and row.is_dir) then color = COLOR.accent end
+
+            local prefix = ''
+            if row.kind == 'node' and row.is_dir then prefix = row.expanded and 'v ' or '> ' end
+            g.text(bx + PADDING, y + 2, truncate(prefix .. row.text, max_chars), color, TEXT_SCALE)
         end
         g.clip()
     end

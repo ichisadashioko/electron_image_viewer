@@ -63,6 +63,11 @@ button {
     filter: invert(1);
 }
 
+#preview_view.cursor_hidden,
+#preview_view.cursor_hidden * {
+    cursor: none;
+}
+
 /* ---- popup panel ---- */
 
 #popup_container {
@@ -131,6 +136,12 @@ button {
 
 .display_name:hover {
     background-color: var(--accent-hover);
+}
+
+.listing_more {
+    margin-left: 1em;
+    color: #888 !important;
+    font-style: italic;
 }
 
 /* ---- previous/next button groups ---- */

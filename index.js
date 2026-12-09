@@ -10,6 +10,8 @@ const { bind_controls } = require('./ui/controls');
 const { create_command_registry } = require('./lib/commands');
 const { target_index, parse_skip_count } = require('./lib/navigation');
 const { open_viewer_window } = require('./lib/window');
+const { build_snapshot, parse_snapshot, apply_snapshot } = require('./lib/session');
+const { create_cursor_autohider } = require('./ui/cursor');
 const { get_profile } = require('./lib/profiles');
 const {
     DEFAULT_KEYBINDINGS,
@@ -36,8 +38,10 @@ const GLOBAL_SORTING_METHOD_ARRAY = profile.sorting_methods || SORTING_METHODS;
 
 var browser_window_arr = [];
 
+/** Open a new window showing what this one shows, with the same settings. */
 function create_new_window() {
-    browser_window_arr.push(open_viewer_window(electron.remote.BrowserWindow, profile));
+    const snapshot = JSON.stringify(snapshot_state());
+    browser_window_arr.push(open_viewer_window(electron.remote.BrowserWindow, profile, snapshot));
 }
 
 var state = {
@@ -54,6 +58,8 @@ var state = {
     double_page_file_info1: null,
     double_page_file_info2: null,
 
+    cursor_hide_delay_ms: 2000, // hide the mouse cursor after it rested this long on the image (0: never)
+
     sorting_method: profile.default_sorting_method,
 
     cache_file_listing: false,
@@ -65,6 +71,12 @@ function sort_file_info_array_with_state(file_info_array) {
 }
 
 var GLOBAL_LISTING_LOCATION_ARRAY = [];
+
+function add_location(location) {
+    if (!GLOBAL_LISTING_LOCATION_ARRAY.includes(location)) {
+        GLOBAL_LISTING_LOCATION_ARRAY.push(location);
+    }
+}
 var IMAGE_EXTENSIONS = [
     'jpg',
     'jpeg',
@@ -1080,7 +1092,7 @@ fs.access(to_platform_path(saved_paths_filepath), fs.constants.F_OK, function (e
 
         for (let i = 0; i < saved_path_list.length; i++) {
             let saved_path = saved_path_list[i];
-            GLOBAL_LISTING_LOCATION_ARRAY.push(saved_path);
+            add_location(saved_path);
         }
 
         render_global_listing_location_array();
@@ -1304,9 +1316,7 @@ function add_location_from_input() {
         return;
     }
 
-    if (!GLOBAL_LISTING_LOCATION_ARRAY.includes(input.value)) {
-        GLOBAL_LISTING_LOCATION_ARRAY.push(input.value);
-    }
+    add_location(input.value);
     render_global_listing_location_array();
 }
 
@@ -1399,7 +1409,11 @@ reload_keymap();
 
 const viewer = create_viewer(state, commands);
 
+const expanded_directories = new Set();
+
 const listing = create_listing({
+    expanded: expanded_directories,
+    scroll_root: document.getElementById('popup_container'),
     get_path_info,
     join_path,
     get_filename,
@@ -1408,7 +1422,10 @@ const listing = create_listing({
     resolve: (local_path) => path.resolve(to_platform_path(local_path)),
     open_image: show_single_image,
     list_children(local_path) {
-        const file_infos = fs.readdirSync(to_platform_path(local_path)).map((filename) => ({ filename }));
+        const file_infos = fs.readdirSync(to_platform_path(local_path)).map((filename) => ({
+            filename,
+            filepath: join_path([local_path, filename]), // time based sorting needs the path
+        }));
         return sort_file_info_array_with_state(file_infos).map((file_info) => file_info['filename']);
     },
     first_image_in: (local_path) => next_image_in_top_level_location({
@@ -1418,6 +1435,63 @@ const listing = create_listing({
         'backward': false,
     }),
 });
+
+// ---- mouse cursor: hide it while it rests on the image ----
+
+const preview_element = document.getElementById('preview_view');
+if (preview_element) {
+    create_cursor_autohider({ element: preview_element, get_delay: () => state.cursor_hide_delay_ms });
+}
+
+// ---- session: what a new window copies from this one ----
+
+function snapshot_state() {
+    const popup = document.getElementById('popup_container');
+    const slider = document.getElementById('popup_opacity_slider');
+    const skip_input = document.getElementById('skip_count_input');
+    return build_snapshot({
+        state,
+        locations: GLOBAL_LISTING_LOCATION_ARRAY,
+        expanded: listing.expanded_paths(),
+        skip_count: skip_input ? skip_input.value : '',
+        popup_visible: popup ? !popup.classList.contains('hidden') : true,
+        popup_opacity: slider ? Number(slider.value) : null,
+    });
+}
+
+/** @returns {boolean} true when a snapshot was found and applied */
+function restore_session(snapshot_text) {
+    const snapshot = snapshot_text ? parse_snapshot(snapshot_text, GLOBAL_SORTING_METHOD_ARRAY) : null;
+    if (snapshot == null) {
+        return false;
+    }
+
+    apply_snapshot(state, snapshot);
+    snapshot.locations.forEach(add_location);
+    snapshot.expanded.forEach((p) => expanded_directories.add(p));
+
+    const skip_input = document.getElementById('skip_count_input');
+    if (skip_input) { skip_input.value = snapshot.skip_count; }
+    const slider = document.getElementById('popup_opacity_slider');
+    if (slider && snapshot.popup_opacity != null) { slider.value = snapshot.popup_opacity; }
+
+    const popup = document.getElementById('popup_container');
+    if (popup && !snapshot.popup_visible && !popup.classList.contains('hidden')) {
+        toggle_popup_container_visibility();
+    }
+
+    render_global_listing_location_array();
+    if (snapshot.showing.path != null) {
+        show_single_image({
+            'filepath': snapshot.showing.path,
+            'parent': snapshot.showing.parent,
+            'gallery_root': snapshot.showing.gallery_root,
+        });
+    }
+    return true;
+}
+
+restore_session(new URLSearchParams(window.location.search).get('state'));
 
 document.body.addEventListener('keydown', create_key_handler(state, commands, () => keymap));
 bind_controls(state, commands, GLOBAL_SORTING_METHOD_ARRAY, (key) => {

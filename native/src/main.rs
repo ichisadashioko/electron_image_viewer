@@ -46,6 +46,8 @@ fn parse_args() -> (Args, Vec<String>) {
             args.profile = Some(v.to_string());
         } else if let Some(v) = arg.strip_prefix("--config-dir=") {
             args.config_dir = Some(v.to_string());
+        } else if let Some(v) = arg.strip_prefix("--state=") {
+            args.state = Some(v.to_string());
         } else if !arg.starts_with("--") {
             args.path = Some(arg.clone());
         }
@@ -95,8 +97,11 @@ impl App {
         let Some(lua) = &self.lua else { return };
         let result = (|| -> mlua::Result<()> {
             let viewer: Table = lua.globals().get("viewer")?;
-            let function: mlua::Function = viewer.get(name)?;
-            function.call::<()>(args)
+            // callbacks are optional: a script may leave out the ones it does not need
+            match viewer.get::<Option<mlua::Function>>(name)? {
+                Some(function) => function.call::<()>(args),
+                None => Ok(()),
+            }
         })();
         if let Err(error) = result {
             eprintln!("lua error in viewer.{name}: {error}");
@@ -117,14 +122,15 @@ impl App {
 
     /// Act on the requests the scripts made during the last callback.
     fn apply_requests(&mut self, event_loop: &ActiveEventLoop) {
-        let (title, fullscreen, quit, spawn, reload) = {
+        let (title, fullscreen, quit, spawn, reload, cursor_visible) = {
             let mut st = self.state.borrow_mut();
             (
                 st.title.take(),
                 std::mem::take(&mut st.toggle_fullscreen),
                 st.quit,
-                std::mem::take(&mut st.spawn_window),
+                st.spawn_window.take(),
                 st.reload.take(),
+                st.cursor_visible.take(),
             )
         };
 
@@ -132,15 +138,22 @@ impl App {
             if let Some(title) = title {
                 window.set_title(&title);
             }
+            if let Some(visible) = cursor_visible {
+                window.set_cursor_visible(visible);
+            }
             if fullscreen {
                 let next = if window.fullscreen().is_some() { None } else { Some(Fullscreen::Borderless(None)) };
                 window.set_fullscreen(next);
             }
         }
 
-        if spawn {
+        if let Some(snapshot) = spawn {
             let mut command = std::process::Command::new(std::env::current_exe().expect("current exe"));
-            command.args(self.raw_args.iter().filter(|a| a.starts_with("--")));
+            // same options as this window, but the new one restores the snapshot instead of opening a path
+            command.args(self.raw_args.iter().filter(|a| a.starts_with("--") && !a.starts_with("--state=")));
+            if !snapshot.is_empty() {
+                command.arg(format!("--state={snapshot}"));
+            }
             if let Err(error) = command.spawn() {
                 eprintln!("could not open a new window: {error}");
             }
@@ -223,7 +236,9 @@ impl ApplicationHandler<UserEvent> for App {
         self.state.borrow_mut().window_size = (size.width, size.height);
         self.window = Some(window);
 
+        self.state.borrow_mut().stash = self.args.state.clone();
         self.start_lua();
+        self.state.borrow_mut().stash = None; // only the first start restores --state
         self.apply_requests(event_loop);
     }
 
@@ -269,9 +284,11 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::CursorMoved { position, .. } => {
                 self.cursor = (position.x, position.y);
                 self.call("on_mouse_move", (position.x, position.y));
-                if let Some(window) = &self.window {
-                    window.request_redraw();
-                }
+                self.apply_requests(event_loop);
+            }
+            WindowEvent::CursorLeft { .. } => {
+                self.call("on_mouse_leave", ());
+                self.apply_requests(event_loop);
             }
             WindowEvent::MouseInput { state: ElementState::Pressed, button, .. } => {
                 let name = match button {
@@ -319,9 +336,8 @@ impl ApplicationHandler<UserEvent> for App {
                 let now = self.state.borrow().started.elapsed().as_secs_f64();
                 if now >= at {
                     self.state.borrow_mut().redraw_at = None;
-                    if let Some(window) = &self.window {
-                        window.request_redraw();
-                    }
+                    self.call("on_tick", now);
+                    self.apply_requests(event_loop); // also redraws
                     event_loop.set_control_flow(ControlFlow::Wait);
                 } else {
                     event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + Duration::from_secs_f64(at - now)));

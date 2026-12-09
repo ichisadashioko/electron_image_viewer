@@ -1,7 +1,28 @@
 const { h, clear } = require('./dom');
+const { PAGE_SIZE, STEP, window_for, advance, retreat } = require('../lib/windowed');
+
+/**
+ * Call `callback` once when `element` scrolls into view (default observer for the listing).
+ * @param {HTMLElement} root  the scrolling container
+ */
+function observe_visible(element, callback, root) {
+    if (typeof (IntersectionObserver) === 'undefined') {
+        return;
+    }
+
+    const observer = new IntersectionObserver((entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+            observer.disconnect();
+            callback();
+        }
+    }, { root: root || null });
+    observer.observe(element);
+}
 
 /**
  * Expandable directory tree shown in the popup panel.
+ * A directory only ever renders PAGE_SIZE entries; the window slides by STEP entries when the
+ * "more above/below" row at either edge scrolls into view.
  *
  * @param {object} services  everything that touches the file system / app state:
  *   get_path_info(path) -> {type}
@@ -13,14 +34,23 @@ const { h, clear } = require('./dom');
  *   first_image_in(path) -> string|null
  *   parent_of(path) -> string
  *   open_image({filepath, parent, gallery_root})
+ *   observe(element, callback)?            override how "more" rows are detected (tests)
+ *   scroll_root?                           scrolling element, used to keep the view steady
+ *   expanded?: Set<string>                 directories to (re)expand, updated as the user expands
+ *   page_size?, step?
  */
 function create_listing(services) {
+    const expanded = services.expanded || new Set();
+    const page_size = services.page_size || PAGE_SIZE;
+    const step = services.step || STEP;
+    const observe = services.observe || ((el, cb) => observe_visible(el, cb, services.scroll_root));
+
     /**
      * @param {{display_name, filepath, parent, gallery_root}[]} entries
      * @returns {HTMLElement[]}
      */
-    function render_entries(entries) {
-        return entries.map((entry, i) => render_entry(entry, i));
+    function render_entries(entries, first_index = 0) {
+        return entries.map((entry, i) => render_entry(entry, first_index + i));
     }
 
     function render_entry(entry, index) {
@@ -30,6 +60,11 @@ function create_listing(services) {
             on: { click: (event) => on_click(event, entry, name_div, li) },
         });
         const li = h('div', { class: 'listing_entry ' + (index % 2 === 0 ? 'even' : 'odd') }, name_div);
+        li.entry_path = entry.filepath;
+
+        if (expanded.has(entry.filepath)) {
+            expand_directory(entry, name_div, li);
+        }
         return li;
     }
 
@@ -51,6 +86,7 @@ function create_listing(services) {
 
         if (name_div.classList.contains('expanded')) {
             name_div.classList.remove('expanded');
+            expanded.delete(local_path);
             const container = li.querySelector('.child_container');
             if (container) {
                 clear(container);
@@ -77,14 +113,15 @@ function create_listing(services) {
     }
 
     function expand_directory(entry, name_div, li) {
-        const children = services.list_children(entry.filepath).map((name) => ({
-            display_name: name,
-            filepath: services.join_path([entry.filepath, name]),
-            parent: entry.filepath,
-            gallery_root: entry.gallery_root,
-        }));
+        let names;
+        try {
+            names = services.list_children(entry.filepath);
+        } catch (error) {
+            console.log('cannot list', entry.filepath, error);
+            return;
+        }
 
-        if (children.length === 0) {
+        if (names.length === 0) {
             // TODO handle empty directory
             return;
         }
@@ -94,14 +131,72 @@ function create_listing(services) {
             container = h('div', { class: 'child_container' });
             li.appendChild(container);
         }
-        clear(container);
-        for (const child of render_entries(children)) {
-            container.appendChild(child);
-        }
+
+        const model = { entry, names, offset: 0, container };
+        render_window(model);
         name_div.classList.add('expanded');
+        expanded.add(entry.filepath);
     }
 
-    return { render_entries };
+    function more_row(model, text, direction) {
+        const row = h('div', { class: 'listing_more ui_text', text });
+        observe(row, () => shift_window(model, direction));
+        return row;
+    }
+
+    /** (Re)build the children of a directory for the current window. */
+    function render_window(model) {
+        const { entry, names, container } = model;
+        const win = window_for(names.length, model.offset, page_size);
+        model.offset = win.offset;
+
+        clear(container);
+        if (win.before > 0) {
+            container.appendChild(more_row(model, `↑ ${win.before} more above`, 'up'));
+        }
+
+        const children = names.slice(win.start, win.end).map((name) => ({
+            display_name: name,
+            filepath: services.join_path([entry.filepath, name]),
+            parent: entry.filepath,
+            gallery_root: entry.gallery_root,
+        }));
+        for (const child of render_entries(children, win.start)) {
+            container.appendChild(child);
+        }
+
+        if (win.after > 0) {
+            container.appendChild(more_row(model, `↓ ${win.after} more below`, 'down'));
+        }
+    }
+
+    /** Slide the window and keep the entry the reader is looking at where it was. */
+    function shift_window(model, direction) {
+        const total = model.names.length;
+        const next = direction === 'down' ? advance(total, model.offset, step, page_size) : retreat(total, model.offset, step, page_size);
+        if (next === model.offset) {
+            return;
+        }
+
+        const root = services.scroll_root;
+        const rows = [...model.container.children].filter((el) => el.entry_path);
+        // the entry next to the edge that triggered the shift stays in view
+        const anchor = direction === 'down' ? rows[rows.length - 1] : rows[0];
+        const anchor_path = anchor && anchor.entry_path;
+        const before_top = anchor && typeof (anchor.getBoundingClientRect) === 'function' ? anchor.getBoundingClientRect().top : null;
+
+        model.offset = next;
+        render_window(model);
+
+        if (root && anchor_path != null && before_top != null) {
+            const moved = [...model.container.children].find((el) => el.entry_path === anchor_path);
+            if (moved) {
+                root.scrollTop += moved.getBoundingClientRect().top - before_top;
+            }
+        }
+    }
+
+    return { render_entries, expanded_paths: () => [...expanded] };
 }
 
-module.exports = { create_listing };
+module.exports = { create_listing, observe_visible };

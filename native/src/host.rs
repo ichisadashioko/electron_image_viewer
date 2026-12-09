@@ -15,6 +15,8 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 pub struct Args {
     pub profile: Option<String>,
     pub path: Option<String>,
+    /// A session snapshot (JSON) from the window this one was opened from.
+    pub state: Option<String>,
     pub config_dir: Option<String>,
 }
 
@@ -28,7 +30,10 @@ pub struct HostState {
     pub title: Option<String>,
     pub toggle_fullscreen: bool,
     pub quit: bool,
-    pub spawn_window: bool,
+    /// Some(snapshot) when Lua asked for a new window; the snapshot is passed on ("" for none).
+    pub spawn_window: Option<String>,
+    /// Some(visible) when Lua asked to show/hide the mouse cursor.
+    pub cursor_visible: Option<bool>,
     /// Some(snapshot) when Lua asked for its scripts to be reloaded.
     pub reload: Option<String>,
     /// The snapshot handed back to the scripts after a reload.
@@ -48,7 +53,8 @@ impl HostState {
             title: None,
             toggle_fullscreen: false,
             quit: false,
-            spawn_window: false,
+            spawn_window: None,
+            cursor_visible: None,
             reload: None,
             stash: None,
             redraw_at: None,
@@ -268,7 +274,15 @@ pub fn install(lua: &Lua, state: Shared, args: &Args) -> LuaResult<()> {
     let s = state.clone();
     host.set("quit", lua.create_function(move |_, ()| { s.borrow_mut().quit = true; Ok(()) })?)?;
     let s = state.clone();
-    host.set("spawn_window", lua.create_function(move |_, ()| { s.borrow_mut().spawn_window = true; Ok(()) })?)?;
+    host.set(
+        "spawn_window",
+        lua.create_function(move |_, snapshot: Option<String>| {
+            s.borrow_mut().spawn_window = Some(snapshot.unwrap_or_default());
+            Ok(())
+        })?,
+    )?;
+    let s = state.clone();
+    host.set("set_cursor_visible", lua.create_function(move |_, visible: bool| { s.borrow_mut().cursor_visible = Some(visible); Ok(()) })?)?;
     let s = state.clone();
     host.set("request_reload", lua.create_function(move |_, snapshot: String| { s.borrow_mut().reload = Some(snapshot); Ok(()) })?)?;
     let s = state.clone();

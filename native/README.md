@@ -47,6 +47,16 @@ Default keys: arrows (page / directory), `ctrl+arrows` (cross directories), `Pag
 count set with `s`), `d` double page, `m` manga mode, `i` invert, `f` fullscreen, `n` panel, `a` open a
 path, `o` next sort method, `F5` reload scripts, `q` quit. Mouse: left/right click and wheel navigate.
 
+## Behaviour notes
+
+* **Cursor**: hidden after `state.cursor_hide_delay` seconds (default 2, `0` disables; set it from
+  `init.lua`) of resting on the image; any mouse move/click shows it again. It never hides over the panel.
+* **`ctrl+n`** opens a new window process with `--state=<json>`: same image or spread, settings, locations,
+  expanded directories and panel state. (`app.snapshot()` is the same snapshot `F5` uses.)
+* **Big directories**: an expanded directory contributes at most 200 rows. Scrolling to the "more above/below"
+  row slides the window by 100 entries and keeps the row you were looking at in place. The listing is read
+  once per expansion and dropped on collapse.
+
 ## Known limits
 
 * Text uses a built-in 8x8 ASCII font; other characters show as `?`.

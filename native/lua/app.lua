@@ -38,6 +38,7 @@ function M.create(host, opts)
         sorting_method = profile.default_sorting_method,
         skip_count = nil,
         prefetch_count = 3,
+        cursor_hide_delay = 2, -- seconds the mouse may rest on the image before its cursor hides (0: never)
         last_backward = false,
         listing_cache = nil,
         change_image_lock = false,
@@ -49,6 +50,7 @@ function M.create(host, opts)
 
     local keymap = {}
     local toast, prompt
+    local cursor = { hidden = false, last_move = nil, x = -1, y = -1 }
 
     -- ---- feedback ----
 
@@ -57,6 +59,24 @@ function M.create(host, opts)
         host.request_redraw_after(TOAST_SECONDS + 0.05)
     end
     app.notify = notify
+
+    -- ---- mouse cursor: hidden while it rests on the image ----
+
+    local function show_cursor()
+        if cursor.hidden then
+            cursor.hidden = false
+            host.set_cursor_visible(true)
+        end
+    end
+
+    --- The mouse did something: show the cursor and start the countdown to hide it again.
+    local function touch_cursor()
+        show_cursor()
+        cursor.last_move = host.now()
+        if state.cursor_hide_delay > 0 then
+            host.request_redraw_after(state.cursor_hide_delay)
+        end
+    end
 
     -- ---- directory listings ----
 
@@ -283,6 +303,7 @@ function M.create(host, opts)
             if known == method then
                 state.sorting_method = method
                 state.listing_cache = nil
+                panel.invalidate()
                 rerender()
                 return true
             end
@@ -301,7 +322,7 @@ function M.create(host, opts)
 
     local function register(id, definition) app.commands.register(id, definition) end
 
-    register('window.new', { title = 'Open a new window', run = function() host.spawn_window() return true end })
+    register('window.new', { title = 'Open a new window showing the same image with the same settings', run = function() host.spawn_window(app.snapshot()) return true end })
     register('app.quit', { title = 'Quit', run = function() host.quit() return true end })
     register('app.reload', { title = 'Reload the Lua scripts', run = function() host.request_reload(app.snapshot()) return true end })
     register('popup.toggle', { title = 'Show/hide the side panel', run = function() panel.toggle() return true end })
@@ -380,6 +401,7 @@ function M.create(host, opts)
 
     --- @param ev table { button = 'left'|'right'|'middle', x, y, ctrl }
     function app.on_mouse(ev)
+        touch_cursor()
         local width, height = host.window_size()
         if panel.contains(ev.x, ev.y, width, height) then
             if ev.button == 'left' then panel.on_click(ev) end
@@ -390,10 +412,39 @@ function M.create(host, opts)
         elseif ev.button == 'right' then app.commands.execute('nav.previous') end
     end
 
-    function app.on_mouse_move(x, y) panel.on_move(x, y) end
+    function app.on_mouse_move(x, y)
+        panel.on_move(x, y)
+        cursor.x, cursor.y = x, y
+        touch_cursor()
+    end
+
+    --- The mouse left the window: show the cursor again and stop the countdown.
+    function app.on_mouse_leave()
+        cursor.last_move = nil
+        show_cursor()
+        panel.on_move(-1, -1)
+    end
+
+    --- Called when a timer set with host.request_redraw_after fires.
+    function app.on_tick(now)
+        local delay = state.cursor_hide_delay
+        if delay <= 0 or cursor.hidden or cursor.last_move == nil then return end
+
+        local remaining = cursor.last_move + delay - now
+        if remaining > 0.001 then
+            host.request_redraw_after(remaining) -- an older timer fired early
+            return
+        end
+
+        local width, height = host.window_size()
+        if panel.contains(cursor.x, cursor.y, width, height) then return end -- resting on the panel
+        cursor.hidden = true
+        host.set_cursor_visible(false)
+    end
 
     --- @param dy number positive when scrolling down
     function app.on_wheel(dy, x, y)
+        touch_cursor()
         local width, height = host.window_size()
         if panel.contains(x, y, width, height) then
             panel.on_wheel(dy, width, height)
@@ -428,7 +479,7 @@ function M.create(host, opts)
             double_page_event_step_single = state.double_page_event_step_single,
             use_next_image2_fallback = state.use_next_image2_fallback, cache_file_listing = state.cache_file_listing,
             invert = state.invert, sorting_method = state.sorting_method, skip_count = state.skip_count,
-            panel_visible = panel.visible,
+            panel_visible = panel.visible, panel_expanded = panel.expanded_list(), panel_scroll = panel.scroll,
         })
     end
 
@@ -441,6 +492,7 @@ function M.create(host, opts)
         end
         host.set_invert(state.invert)
         panel.visible = saved.panel_visible and true or false
+        panel.restore(saved.panel_expanded, saved.panel_scroll)
         if saved.showing_path then show(saved.showing_path, saved.gallery_root) end
         return true
     end

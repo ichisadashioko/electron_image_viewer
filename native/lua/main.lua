@@ -12,6 +12,8 @@ viewer = {
     on_mouse = function(ev) app.on_mouse(ev) end,
     on_mouse_move = function(x, y) app.on_mouse_move(x, y) end,
     on_wheel = function(dy, x, y) app.on_wheel(dy, x, y) end,
+    on_mouse_leave = function() app.on_mouse_leave() end,
+    on_tick = function(now) app.on_tick(now) end,
     on_drop = function(path) app.on_drop(path) end,
     on_draw = function(g) app.on_draw(g) end,
 }

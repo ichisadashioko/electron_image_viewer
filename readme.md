@@ -48,3 +48,11 @@ Defaults live in `lib/keybindings.js`. Override them in `user_data/keybindings.j
 ```
 
 The last matching binding wins. Run `keybindings.reload` (bind it to a key) to re-read the file. Every command is registered in one place (the `commands` block in `index.js`); buttons use `data-command="..."` in `index.html`.
+
+# new window, cursor, big directories
+
+* `ctrl+n` opens a window that restores the current image/spread, settings, locations and expanded directories
+  (the state travels in the page URL, see `lib/session.js`).
+* The mouse cursor hides after `state.cursor_hide_delay_ms` (2000) of resting on the image and returns on movement.
+* Directory listings render at most 200 entries per directory; scrolling to the "more above/below" row slides
+  the window (`lib/windowed.js`, `ui/listing.js`).
