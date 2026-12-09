@@ -1,0 +1,332 @@
+//! The `host` table exposed to Lua: file system, image requests, window requests, JSON.
+//! Everything here is mechanism; all behaviour lives in the Lua scripts.
+
+use crate::loader::Loader;
+use crate::render::{Clip, DrawOp};
+use mlua::{Lua, LuaSerdeExt, Result as LuaResult, Table, Value};
+use std::cell::RefCell;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+/// Command line options, handed to Lua as `host.args`.
+#[derive(Clone, Default, Debug)]
+pub struct Args {
+    pub profile: Option<String>,
+    pub path: Option<String>,
+    pub config_dir: Option<String>,
+}
+
+/// Requests from Lua that the window event loop acts on after each callback.
+pub struct HostState {
+    pub loader: Loader,
+    pub started: Instant,
+    pub view: Vec<PathBuf>,
+    pub view_changed: bool,
+    pub invert: bool,
+    pub title: Option<String>,
+    pub toggle_fullscreen: bool,
+    pub quit: bool,
+    pub spawn_window: bool,
+    /// Some(snapshot) when Lua asked for its scripts to be reloaded.
+    pub reload: Option<String>,
+    /// The snapshot handed back to the scripts after a reload.
+    pub stash: Option<String>,
+    pub redraw_at: Option<f64>,
+    pub window_size: (u32, u32),
+}
+
+impl HostState {
+    pub fn new(loader: Loader) -> HostState {
+        HostState {
+            loader,
+            started: Instant::now(),
+            view: Vec::new(),
+            view_changed: false,
+            invert: false,
+            title: None,
+            toggle_fullscreen: false,
+            quit: false,
+            spawn_window: false,
+            reload: None,
+            stash: None,
+            redraw_at: None,
+            window_size: (1280, 720),
+        }
+    }
+}
+
+pub type Shared = Rc<RefCell<HostState>>;
+
+fn millis(time: std::io::Result<SystemTime>) -> f64 {
+    time.ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map_or(0.0, |d| d.as_secs_f64() * 1000.0)
+}
+
+#[cfg(unix)]
+fn ctime_ms(meta: &fs::Metadata) -> f64 {
+    use std::os::unix::fs::MetadataExt;
+    meta.ctime() as f64 * 1000.0 + meta.ctime_nsec() as f64 / 1e6
+}
+
+#[cfg(not(unix))]
+fn ctime_ms(meta: &fs::Metadata) -> f64 {
+    millis(meta.created())
+}
+
+fn metadata_table(lua: &Lua, name: &str, meta: &fs::Metadata) -> LuaResult<Table> {
+    let t = lua.create_table()?;
+    t.set("name", name)?;
+    t.set("is_dir", meta.is_dir())?;
+    t.set("is_file", meta.is_file())?;
+    t.set("size", meta.len() as f64)?;
+    t.set("mtime", millis(meta.modified()))?;
+    t.set("ctime", ctime_ms(meta))?;
+    Ok(t)
+}
+
+/// Entries of a directory sorted by name (byte order); unreadable entries are skipped.
+fn list_dir(lua: &Lua, dir: &str) -> LuaResult<Option<Table>> {
+    let Ok(read) = fs::read_dir(dir) else { return Ok(None) };
+
+    let mut entries: Vec<(String, fs::Metadata)> = read
+        .filter_map(|e| e.ok())
+        .filter_map(|e| {
+            let meta = fs::metadata(e.path()).ok()?; // follows symlinks
+            Some((e.file_name().to_string_lossy().into_owned(), meta))
+        })
+        .collect();
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let out = lua.create_table()?;
+    for (i, (name, meta)) in entries.iter().enumerate() {
+        out.set(i + 1, metadata_table(lua, name, meta)?)?;
+    }
+    Ok(Some(out))
+}
+
+fn paths_from(table: Table) -> LuaResult<Vec<PathBuf>> {
+    table.sequence_values::<String>().map(|p| p.map(PathBuf::from)).collect()
+}
+
+/// Build the draw-list API handed to `viewer.on_draw(g)`. Returns the table and the shared op list.
+pub fn make_draw_context(lua: &Lua, width: u32, height: u32) -> LuaResult<(Table, Rc<RefCell<Vec<DrawOp>>>)> {
+    let ops: Rc<RefCell<Vec<DrawOp>>> = Rc::new(RefCell::new(Vec::new()));
+    let g = lua.create_table()?;
+    g.set("width", width)?;
+    g.set("height", height)?;
+
+    let list = ops.clone();
+    g.set(
+        "rect",
+        lua.create_function(move |_, (x, y, w, h, rgba): (f64, f64, f64, f64, u32)| {
+            list.borrow_mut().push(DrawOp::Rect { x: x as i32, y: y as i32, w: w as i32, h: h as i32, rgba });
+            Ok(())
+        })?,
+    )?;
+
+    let list = ops.clone();
+    g.set(
+        "text",
+        lua.create_function(move |_, (x, y, text, rgba, scale): (f64, f64, String, u32, Option<f64>)| {
+            list.borrow_mut().push(DrawOp::Text {
+                x: x as i32,
+                y: y as i32,
+                text,
+                rgba,
+                scale: scale.unwrap_or(1.0) as i32,
+            });
+            Ok(())
+        })?,
+    )?;
+
+    let list = ops.clone();
+    g.set(
+        "clip",
+        lua.create_function(move |_, (x, y, w, h): (Option<f64>, Option<f64>, Option<f64>, Option<f64>)| {
+            let clip = match (x, y, w, h) {
+                (Some(x), Some(y), Some(w), Some(h)) => Some(Clip { x: x as i32, y: y as i32, w: w as i32, h: h as i32 }),
+                _ => None,
+            };
+            list.borrow_mut().push(DrawOp::Clip(clip));
+            Ok(())
+        })?,
+    )?;
+
+    g.set(
+        "measure",
+        lua.create_function(|_, (text, scale): (String, Option<f64>)| {
+            Ok(crate::render::text_width(&text, scale.unwrap_or(1.0) as i32))
+        })?,
+    )?;
+
+    Ok((g, ops))
+}
+
+/// Create the `host` global.
+pub fn install(lua: &Lua, state: Shared, args: &Args) -> LuaResult<()> {
+    let host = lua.create_table()?;
+
+    // ---- file system ----
+    host.set("list_dir", lua.create_function(|lua, dir: String| list_dir(lua, &dir))?)?;
+    host.set(
+        "stat",
+        lua.create_function(|lua, p: String| match fs::metadata(&p) {
+            Ok(meta) => {
+                let name = Path::new(&p).file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned());
+                Ok(Some(metadata_table(lua, &name, &meta)?))
+            }
+            Err(_) => Ok(None),
+        })?,
+    )?;
+    host.set("write_text", lua.create_function(|_, (p, text): (String, String)| Ok(fs::write(p, text).is_ok()))?)?;
+    host.set("mkdir", lua.create_function(|_, p: String| Ok(fs::create_dir_all(p).is_ok()))?)?;
+    host.set(
+        "remove_all",
+        lua.create_function(|_, p: String| {
+            let path = Path::new(&p);
+            Ok(if path.is_dir() { fs::remove_dir_all(path).is_ok() } else { fs::remove_file(path).is_ok() })
+        })?,
+    )?;
+    host.set(
+        "tmp_dir",
+        lua.create_function(|_, name: String| {
+            let dir = std::env::temp_dir().join(format!("viewer-{}-{}", name, std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).map_err(mlua::Error::external)?;
+            Ok(dir.to_string_lossy().replace('\\', "/"))
+        })?,
+    )?;
+    host.set(
+        "set_mtime",
+        lua.create_function(|_, (p, seconds): (String, f64)| {
+            let time = UNIX_EPOCH + std::time::Duration::from_secs_f64(seconds.max(0.0));
+            let file = fs::OpenOptions::new().write(true).open(&p).map_err(mlua::Error::external)?;
+            file.set_modified(time).map_err(mlua::Error::external)?;
+            Ok(())
+        })?,
+    )?;
+
+    // ---- JSON ----
+    host.set(
+        "json_decode",
+        lua.create_function(|lua, text: String| {
+            let value: serde_json::Value = serde_json::from_str(&text).map_err(mlua::Error::external)?;
+            lua.to_value(&value)
+        })?,
+    )?;
+    host.set(
+        "json_encode",
+        lua.create_function(|lua, value: Value| {
+            let json: serde_json::Value = lua.from_value(value)?;
+            serde_json::to_string(&json).map_err(mlua::Error::external)
+        })?,
+    )?;
+
+    // ---- images ----
+    let s = state.clone();
+    host.set(
+        "show",
+        lua.create_function(move |_, paths: Table| {
+            let paths = paths_from(paths)?;
+            let mut st = s.borrow_mut();
+            st.loader.request(&paths);
+            st.view = paths;
+            st.view_changed = true;
+            Ok(())
+        })?,
+    )?;
+    let s = state.clone();
+    host.set(
+        "prefetch",
+        lua.create_function(move |_, paths: Table| {
+            s.borrow().loader.prefetch(&paths_from(paths)?);
+            Ok(())
+        })?,
+    )?;
+    let s = state.clone();
+    host.set(
+        "current_view",
+        lua.create_function(move |lua, ()| {
+            let t = lua.create_table()?;
+            for (i, p) in s.borrow().view.iter().enumerate() {
+                t.set(i + 1, p.to_string_lossy().replace('\\', "/"))?;
+            }
+            Ok(t)
+        })?,
+    )?;
+    let s = state.clone();
+    host.set("set_invert", lua.create_function(move |_, on: bool| { s.borrow_mut().invert = on; Ok(()) })?)?;
+
+    // ---- window ----
+    let s = state.clone();
+    host.set("set_title", lua.create_function(move |_, title: String| { s.borrow_mut().title = Some(title); Ok(()) })?)?;
+    let s = state.clone();
+    host.set("toggle_fullscreen", lua.create_function(move |_, ()| { s.borrow_mut().toggle_fullscreen = true; Ok(()) })?)?;
+    let s = state.clone();
+    host.set("quit", lua.create_function(move |_, ()| { s.borrow_mut().quit = true; Ok(()) })?)?;
+    let s = state.clone();
+    host.set("spawn_window", lua.create_function(move |_, ()| { s.borrow_mut().spawn_window = true; Ok(()) })?)?;
+    let s = state.clone();
+    host.set("request_reload", lua.create_function(move |_, snapshot: String| { s.borrow_mut().reload = Some(snapshot); Ok(()) })?)?;
+    let s = state.clone();
+    host.set("stash_get", lua.create_function(move |_, ()| Ok(s.borrow().stash.clone()))?)?;
+    let s = state.clone();
+    host.set("window_size", lua.create_function(move |_, ()| Ok(s.borrow().window_size))?)?;
+    let s = state.clone();
+    host.set("now", lua.create_function(move |_, ()| Ok(s.borrow().started.elapsed().as_secs_f64()))?)?;
+    let s = state.clone();
+    host.set(
+        "request_redraw_after",
+        lua.create_function(move |_, seconds: f64| {
+            let mut st = s.borrow_mut();
+            let at = st.started.elapsed().as_secs_f64() + seconds;
+            st.redraw_at = Some(st.redraw_at.map_or(at, |old| old.min(at)));
+            Ok(())
+        })?,
+    )?;
+
+    let t = lua.create_table()?;
+    if let Some(v) = &args.profile { t.set("profile", v.as_str())?; }
+    if let Some(v) = &args.path { t.set("path", v.as_str())?; }
+    if let Some(v) = &args.config_dir { t.set("config_dir", v.as_str())?; }
+    host.set("args", t)?;
+
+    lua.globals().set("host", host)?;
+    Ok(())
+}
+
+/// Find the directory holding main.lua: $VIEWER_LUA_DIR, ./lua, next to the executable, or the source tree.
+pub fn find_lua_dir() -> Option<PathBuf> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(dir) = std::env::var("VIEWER_LUA_DIR") {
+        candidates.push(dir.into());
+    }
+    candidates.push(PathBuf::from("lua"));
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join("lua"));
+        }
+    }
+    candidates.push(Path::new(env!("CARGO_MANIFEST_DIR")).join("lua"));
+
+    candidates.into_iter().find(|d| d.join("main.lua").is_file())
+}
+
+/// A fresh Lua state with `host` installed and `LUA_DIR` / `package.path` set up.
+pub fn new_lua(state: Shared, args: &Args, lua_dir: &Path) -> LuaResult<Lua> {
+    let lua = Lua::new();
+    let dir = lua_dir.to_string_lossy().replace('\\', "/");
+    lua.globals().set("LUA_DIR", dir.as_str())?;
+    install(&lua, state, args)?;
+    Ok(lua)
+}
+
+/// Run main.lua.
+pub fn run_main(lua: &Lua, lua_dir: &Path) -> LuaResult<()> {
+    let file = lua_dir.join("main.lua");
+    let source = fs::read_to_string(&file).map_err(mlua::Error::external)?;
+    lua.load(source).set_name(format!("@{}", file.display())).exec()
+}

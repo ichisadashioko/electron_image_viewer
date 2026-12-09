@@ -1,0 +1,487 @@
+-- The application: state, commands, navigation and event handling.
+-- Everything here is plain Lua over the small `host` API (see ../src/host.rs), so it can be
+-- tested headless and edited without recompiling.
+local path = require('lib.path')
+local sorting = require('lib.sorting')
+local navigation = require('lib.navigation')
+local keybindings = require('lib.keybindings')
+local profiles = require('lib.profiles')
+local commands_lib = require('lib.commands')
+local gallery_lib = require('lib.gallery')
+local Panel = require('ui.panel')
+local Prompt = require('ui.prompt')
+
+local M = {}
+
+local TOAST_SECONDS = 3
+
+--- @param host table  the host API
+--- @param opts table  { profile = string, config_dir = string }
+function M.create(host, opts)
+    opts = opts or {}
+    local profile = profiles.get(opts.profile)
+    local config_dir = opts.config_dir or 'user_data'
+
+    local state = {
+        showing_path = nil,       -- the page the reader is on (first image of a spread)
+        showing_parent = nil,
+        gallery_root = nil,
+        locations = {},
+
+        double_page = false,
+        double_page_manga_mode = true,        -- right to left: first page on the right
+        double_page_event_step_single = true, -- true: one page per step, false: a whole spread
+        use_next_image2_fallback = false,
+        cache_file_listing = false,
+        invert = false,
+
+        sorting_method = profile.default_sorting_method,
+        skip_count = nil,
+        prefetch_count = 3,
+        last_backward = false,
+        listing_cache = nil,
+        change_image_lock = false,
+    }
+
+    local app = { state = state, host = host, profile = profile, config_dir = config_dir }
+    app.sort_methods = profile.sorting_methods or sorting.METHODS
+    app.commands = commands_lib.new_registry(state)
+
+    local keymap = {}
+    local toast, prompt
+
+    -- ---- feedback ----
+
+    local function notify(message)
+        toast = { text = message, expires = host.now() + TOAST_SECONDS }
+        host.request_redraw_after(TOAST_SECONDS + 0.05)
+    end
+    app.notify = notify
+
+    -- ---- directory listings ----
+
+    --- Entries of a directory that matter for navigation: sub directories and images, sorted.
+    local function list_entries(dir)
+        local infos = {}
+        for _, e in ipairs(host.list_dir(dir) or {}) do
+            if e.is_dir or path.is_image(e.name) then
+                infos[#infos + 1] = { filename = e.name, filepath = path.join(dir, e.name), is_dir = e.is_dir, mtime = e.mtime, ctime = e.ctime }
+            end
+        end
+
+        local out = {}
+        for i, info in ipairs(sorting.sort(infos, state.sorting_method)) do
+            out[i] = { name = info.filename, path = info.filepath, is_dir = info.is_dir }
+        end
+        return out
+    end
+
+    local gallery = gallery_lib.new(list_entries)
+
+    --- Sorted image files of a directory. With `cache_file_listing` on, the listing is reused
+    --- while the directory and sorting method stay the same.
+    local function get_sorted_images(dir)
+        local cache = state.listing_cache
+        if state.cache_file_listing and cache and cache.dir == dir and cache.method == state.sorting_method then
+            return cache.images
+        end
+
+        local images = {}
+        for _, entry in ipairs(list_entries(dir)) do
+            if not entry.is_dir then images[#images + 1] = entry end
+        end
+        state.listing_cache = state.cache_file_listing and { dir = dir, method = state.sorting_method, images = images } or nil
+        return images
+    end
+
+    local function index_of(images, name)
+        for i, entry in ipairs(images) do
+            if entry.name == name then return i end
+        end
+        return nil
+    end
+
+    -- ---- showing images ----
+
+    --- How many images one navigation step moves: a whole spread when single stepping is off.
+    local function page_step()
+        return (state.double_page and not state.double_page_event_step_single) and 2 or 1
+    end
+
+    local function prefetch(images, idx)
+        if idx == nil then return end
+        local ahead = state.prefetch_count * (state.double_page and 2 or 1)
+        local direction = state.last_backward and -1 or 1
+        local wanted = {}
+        for n = 1, ahead + 1 do -- +1: the second page of a spread
+            local entry = images[idx + direction * n]
+            if entry then wanted[#wanted + 1] = entry.path end
+        end
+        local behind = images[idx - direction]
+        if behind then wanted[#wanted + 1] = behind.path end
+        host.prefetch(wanted)
+    end
+
+    --- Show the page the reader is on. In double page mode the following image of the same
+    --- directory is shown next to it.
+    local function show(file_path, root)
+        file_path = path.normalize(file_path)
+        local dir = path.parent(file_path)
+        if dir == nil then return false end
+
+        state.showing_path = file_path
+        state.showing_parent = dir
+        state.gallery_root = root or state.gallery_root or dir
+
+        local images = get_sorted_images(dir)
+        local idx = index_of(images, path.filename(file_path))
+
+        local pages = { file_path }
+        if state.double_page and idx and images[idx + 1] then
+            pages[2] = images[idx + 1].path
+            if state.double_page_manga_mode then pages[1], pages[2] = pages[2], pages[1] end
+        end
+
+        host.show(pages)
+        host.set_title(string.format('%s%s', idx and (idx .. '/' .. #images .. '  ') or '', file_path))
+        prefetch(images, idx)
+        return true
+    end
+    app.open_image = show
+
+    local function rerender()
+        if state.showing_path then show(state.showing_path) end
+    end
+
+    --- Show the next/previous image of the directory that is showing.
+    --- opts: steps (default: one page), wrap (default true; skipping stops at the ends).
+    local function next_image(backward, options)
+        options = options or {}
+        if state.showing_path == nil then return false end
+
+        local images = get_sorted_images(state.showing_parent)
+        if #images == 0 then return false end
+
+        local current = index_of(images, path.filename(state.showing_path))
+        local target = navigation.target_index({
+            current = current, length = #images, backward = backward,
+            steps = options.steps or page_step(), wrap = options.wrap,
+        })
+
+        local next = images[target]
+        if next == nil or next.path == state.showing_path then
+            return false -- a single image, or already at the end when not wrapping
+        end
+
+        state.last_backward = backward
+        return show(next.path)
+    end
+
+    --- Next/previous image crossing directory boundaries inside the gallery root.
+    local function next_image_crossing(backward)
+        if state.showing_path == nil then return false end
+        local found = gallery.next_image(state.gallery_root, state.showing_path, backward)
+        if found == nil or found == state.showing_path then return false end
+        state.last_backward = backward
+        return show(found)
+    end
+
+    local function next_directory(backward)
+        if state.showing_path == nil then return false end
+        local found = gallery.next_directory_image(state.gallery_root, state.showing_path, backward)
+        if found == nil then return false end
+        state.last_backward = backward
+        return show(found)
+    end
+
+    function app.open_first_image_in(dir, root)
+        local found = gallery.first_image_in(path.normalize(dir), false)
+        if found == nil then
+            notify('no image found in ' .. dir)
+            return false
+        end
+        return show(found, root or dir)
+    end
+
+    --- Open a file (its directory becomes the gallery) or a directory (it becomes a location).
+    function app.open_path(target)
+        target = path.normalize(target)
+        local info = host.stat(target)
+        if info == nil then
+            notify('not found: ' .. target)
+            return false
+        end
+
+        if info.is_dir then
+            local known = false
+            for _, location in ipairs(state.locations) do known = known or location == target end
+            if not known then state.locations[#state.locations + 1] = target end
+            return app.open_first_image_in(target, target)
+        end
+        return show(target, path.parent(target))
+    end
+
+    -- ---- keybindings ----
+
+    function app.reload_keymap()
+        local user, load_errors = keybindings.load_user_keybindings(config_dir, host.json_decode)
+        local built, build_errors = keybindings.build_keymap(keybindings.DEFAULT_KEYBINDINGS, user)
+
+        local problems = {}
+        for _, list in ipairs({ load_errors, build_errors }) do
+            for _, p in ipairs(list) do problems[#problems + 1] = p end
+        end
+        for _, entry in ipairs(built) do
+            if not app.commands.has(entry.command) then
+                problems[#problems + 1] = string.format('keybinding "%s": unknown command "%s"', entry.chord, entry.command)
+            end
+        end
+
+        for _, p in ipairs(problems) do io.stderr:write(p, '\n') end
+        if #problems > 0 then notify(problems[1]) end
+        keymap = built
+        return keymap
+    end
+
+    function app.get_keymap() return keymap end
+
+    -- ---- commands ----
+
+    local panel = Panel.new(app)
+    app.panel = panel
+
+    local function open_prompt(options)
+        prompt = Prompt.new({
+            label = options.label,
+            numeric = options.numeric,
+            on_submit = function(text)
+                prompt = nil
+                options.on_submit(text)
+            end,
+        })
+        return true
+    end
+
+    local TOGGLEABLE = {
+        double_page = rerender,
+        double_page_manga_mode = rerender,
+        double_page_event_step_single = function() end,
+        use_next_image2_fallback = function() end,
+        cache_file_listing = function() state.listing_cache = nil end,
+    }
+
+    local function toggle_flag(key)
+        local after = TOGGLEABLE[key]
+        if after == nil then return false end
+        state[key] = not state[key]
+        after()
+        return true
+    end
+
+    local function set_sorting_method(method)
+        for _, known in ipairs(app.sort_methods) do
+            if known == method then
+                state.sorting_method = method
+                state.listing_cache = nil
+                rerender()
+                return true
+            end
+        end
+        return false
+    end
+
+    local function skip(backward, count)
+        local steps = count or state.skip_count
+        if steps == nil then
+            notify('set the skip count first (s)')
+            return false
+        end
+        return next_image(backward, { steps = steps, wrap = false })
+    end
+
+    local function register(id, definition) app.commands.register(id, definition) end
+
+    register('window.new', { title = 'Open a new window', run = function() host.spawn_window() return true end })
+    register('app.quit', { title = 'Quit', run = function() host.quit() return true end })
+    register('app.reload', { title = 'Reload the Lua scripts', run = function() host.request_reload(app.snapshot()) return true end })
+    register('popup.toggle', { title = 'Show/hide the side panel', run = function() panel.toggle() return true end })
+
+    register('nav.next', { title = 'Next image', locked = true, run = function()
+        return next_image(false) or (state.use_next_image2_fallback and next_image_crossing(false))
+    end })
+    register('nav.previous', { title = 'Previous image', locked = true, run = function()
+        return next_image(true) or (state.use_next_image2_fallback and next_image_crossing(true))
+    end })
+    register('nav.next_force', { title = 'Next image, crossing directories', locked = true, run = function() return next_image_crossing(false) end })
+    register('nav.previous_force', { title = 'Previous image, crossing directories', locked = true, run = function() return next_image_crossing(true) end })
+    register('nav.next_directory', { title = 'First image of the next directory', locked = true, run = function() return next_directory(false) end })
+    register('nav.previous_directory', { title = 'First image of the previous directory', locked = true, run = function() return next_directory(true) end })
+    register('nav.skip_next', { title = 'Skip forward by the skip count (or the argument)', locked = true, run = function(count) return skip(false, count) end })
+    register('nav.skip_previous', { title = 'Skip backward by the skip count (or the argument)', locked = true, run = function(count) return skip(true, count) end })
+    register('nav.skip_count.set', { title = 'Type the skip count', run = function()
+        return open_prompt({ label = 'skip count: ', numeric = true, on_submit = function(text)
+            local count = navigation.parse_skip_count(text)
+            if count == nil then notify('skip count must be a positive integer') return end
+            state.skip_count = count
+            notify('skip count: ' .. count)
+        end })
+    end })
+
+    register('view.fullscreen.toggle', { title = 'Toggle full screen', run = function() host.toggle_fullscreen() return true end })
+    register('view.invert.toggle', { title = 'Invert image colours', run = function()
+        state.invert = not state.invert
+        host.set_invert(state.invert)
+        return true
+    end })
+    register('view.double_page.toggle', { title = 'Toggle double page mode', run = function() return toggle_flag('double_page') end })
+    register('view.double_page.manga_mode.toggle', { title = 'Toggle right-to-left double pages', run = function() return toggle_flag('double_page_manga_mode') end })
+    register('state.toggle', { title = 'Toggle a setting (argument: its name)', run = toggle_flag })
+
+    register('sort.set', { title = 'Set the sorting method (argument: its name)', run = set_sorting_method })
+    register('sort.cycle', { title = 'Next sorting method', run = function()
+        local methods = app.sort_methods
+        for i, method in ipairs(methods) do
+            if method == state.sorting_method then
+                local next_method = methods[i % #methods + 1]
+                notify('sorting: ' .. next_method:gsub('^SORTING_METHOD_', ''))
+                return set_sorting_method(next_method)
+            end
+        end
+        return set_sorting_method(methods[1])
+    end })
+
+    register('location.add', { title = 'Open a file or directory by typing its path', run = function()
+        return open_prompt({ label = 'open: ', on_submit = function(text)
+            if text ~= '' then app.open_path(text) end
+        end })
+    end })
+    register('keybindings.reload', { title = 'Reload user_data/keybindings.json', run = function() app.reload_keymap() return true end })
+
+    -- ---- events from the host ----
+
+    --- @param ev table { key, text?, ctrl, shift, alt, meta }
+    function app.on_key(ev)
+        if prompt then
+            local result = prompt.on_key(ev)
+            if result == 'cancel' then prompt = nil end
+            return
+        end
+
+        local chord = keybindings.event_to_chord(ev)
+        local binding = chord and keybindings.resolve_binding(keymap, chord, state)
+        if binding then
+            app.commands.execute(binding.command, table.unpack(binding.args))
+        end
+    end
+
+    function app.on_text(text)
+        if prompt then prompt.on_text(text) end
+    end
+
+    --- @param ev table { button = 'left'|'right'|'middle', x, y, ctrl }
+    function app.on_mouse(ev)
+        local width, height = host.window_size()
+        if panel.contains(ev.x, ev.y, width, height) then
+            if ev.button == 'left' then panel.on_click(ev) end
+            return
+        end
+
+        if ev.button == 'left' then app.commands.execute('nav.next')
+        elseif ev.button == 'right' then app.commands.execute('nav.previous') end
+    end
+
+    function app.on_mouse_move(x, y) panel.on_move(x, y) end
+
+    --- @param dy number positive when scrolling down
+    function app.on_wheel(dy, x, y)
+        local width, height = host.window_size()
+        if panel.contains(x, y, width, height) then
+            panel.on_wheel(dy, width, height)
+        else
+            app.commands.execute(dy > 0 and 'nav.next' or 'nav.previous')
+        end
+    end
+
+    function app.on_drop(dropped)
+        app.open_path(dropped)
+    end
+
+    function app.on_draw(g)
+        panel.draw(g)
+
+        if prompt then
+            prompt.draw(g)
+        elseif toast and host.now() < toast.expires then
+            local scale = 2
+            g.rect(0, g.height - (8 * scale + 12), g.width, 8 * scale + 12, 0x000000AA)
+            g.text(8, g.height - (8 * scale + 6), toast.text, 0xFFFF00FF, scale)
+        end
+    end
+
+    -- ---- session ----
+
+    --- A JSON string that survives a script reload (see app.reload / host.request_reload).
+    function app.snapshot()
+        return host.json_encode({
+            showing_path = state.showing_path, gallery_root = state.gallery_root, locations = state.locations,
+            double_page = state.double_page, double_page_manga_mode = state.double_page_manga_mode,
+            double_page_event_step_single = state.double_page_event_step_single,
+            use_next_image2_fallback = state.use_next_image2_fallback, cache_file_listing = state.cache_file_listing,
+            invert = state.invert, sorting_method = state.sorting_method, skip_count = state.skip_count,
+            panel_visible = panel.visible,
+        })
+    end
+
+    local function restore(snapshot)
+        local ok, saved = pcall(host.json_decode, snapshot)
+        if not ok or type(saved) ~= 'table' then return false end
+        for _, key in ipairs({ 'double_page', 'double_page_manga_mode', 'double_page_event_step_single',
+            'use_next_image2_fallback', 'cache_file_listing', 'invert', 'sorting_method', 'skip_count', 'locations' }) do
+            if saved[key] ~= nil then state[key] = saved[key] end
+        end
+        host.set_invert(state.invert)
+        panel.visible = saved.panel_visible and true or false
+        if saved.showing_path then show(saved.showing_path, saved.gallery_root) end
+        return true
+    end
+
+    local function load_saved_locations()
+        local file = io.open(config_dir .. '/saved_paths.tsv', 'r')
+        if file == nil then return end
+        for line in file:lines() do
+            if line ~= '' and line:sub(1, 1) ~= '#' then state.locations[#state.locations + 1] = path.normalize(line) end
+        end
+        file:close()
+    end
+
+    --- Run user_data/init.lua, if present, with `app` as its argument: register commands, tweak state.
+    local function run_user_script()
+        local chunk = loadfile(config_dir .. '/init.lua')
+        if chunk == nil then return end
+        local ok, err = pcall(chunk, app)
+        if not ok then
+            io.stderr:write('init.lua: ', tostring(err), '\n')
+            notify('init.lua: ' .. tostring(err))
+        end
+    end
+
+    --- @param args table { path = string|nil }
+    function app.start(args)
+        load_saved_locations()
+        run_user_script()
+        app.reload_keymap()
+
+        local snapshot = host.stash_get()
+        if snapshot and restore(snapshot) then return end
+
+        if args and args.path then
+            if not app.open_path(args.path) then panel.visible = true end
+        else
+            panel.visible = true
+        end
+    end
+
+    return app
+end
+
+return M

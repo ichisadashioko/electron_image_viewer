@@ -1,0 +1,54 @@
+# viewer (native)
+
+Rust host + Lua scripts. Rust does what must be fast (windowing, image decoding on worker threads,
+a byte-bounded read-ahead cache, software compositing); **all behaviour and UI lives in `lua/`** and
+can be edited and reloaded (`F5`) without recompiling.
+
+```
+cargo run --release -- [path] [--profile=pixiv] [--config-dir=user_data]
+cargo test                    # Rust unit tests + every lua/test/test_*.lua, headless
+```
+
+`path` is an image (its directory becomes the gallery) or a directory (added as a location). Dropping a
+file or folder on the window does the same.
+
+## Layout
+
+| | |
+|---|---|
+| `src/loader.rs` | decode threads, urgent/background queues, LRU cache, never blocks the UI |
+| `src/render.rs` | fit-to-slot scaling, 1- or 2-page layout, invert, draw-list overlay (8x8 bitmap font) |
+| `src/host.rs` | the `host` table exposed to Lua (file system, JSON, `show`/`prefetch`, window requests) |
+| `src/main.rs` | winit event loop: turns events into `viewer.on_*` calls |
+| `lua/lib/*` | pure logic: paths, sorting, navigation maths, keybindings, command registry, lazy tree walking |
+| `lua/app.lua` | state, commands, navigation, events |
+| `lua/ui/*` | side panel and prompt, drawn with `g.rect` / `g.text` |
+
+## Scripting
+
+* `user_data/keybindings.json` (VSCode format, comments allowed) or `user_data/keybindings.lua`
+  (returns the same table). Same file as the Electron app. `"-command"` removes a default, the last
+  matching entry wins, `when` is `flag`, `!flag`, `&&`, `||` over the app state, `args` are passed on.
+* `user_data/init.lua` runs at start with the `app` object: register commands, change state.
+
+```lua
+-- user_data/init.lua
+local app = ...
+app.commands.register('user.first', { title = 'First image', run = function()
+    return app.open_first_image_in(app.state.gallery_root)
+end })
+```
+```jsonc
+// user_data/keybindings.json
+[ { "key": "home", "command": "user.first" }, { "key": "shift+d", "command": "view.double_page.toggle" } ]
+```
+
+Default keys: arrows (page / directory), `ctrl+arrows` (cross directories), `PageUp/PageDown` (skip by the
+count set with `s`), `d` double page, `m` manga mode, `i` invert, `f` fullscreen, `n` panel, `a` open a
+path, `o` next sort method, `F5` reload scripts, `q` quit. Mouse: left/right click and wheel navigate.
+
+## Known limits
+
+* Text uses a built-in 8x8 ASCII font; other characters show as `?`.
+* Scaling runs on the UI thread (cached per image and window size); HiDPI scale factors are not applied.
+* No EXIF orientation, animated GIF playback or archive/FTP support yet.

@@ -1,0 +1,19 @@
+[package]
+name = "viewer"
+version = "0.1.0"
+edition = "2021"
+description = "Native image viewer: Rust host, Lua scripted logic and UI"
+
+[dependencies]
+winit = "0.30"
+softbuffer = "0.4"
+mlua = { version = "0.10", features = ["lua54", "vendored", "serialize"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp", "webp", "tiff"] }
+serde_json = "1"
+font8x8 = { version = "0.3", default-features = false, features = ["std"] }
+
+[profile.dev]
+opt-level = 2 # image decoding is unusably slow at opt-level 0
+
+[profile.release]
+lto = "thin"
