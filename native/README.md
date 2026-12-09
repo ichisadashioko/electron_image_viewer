@@ -125,6 +125,19 @@ image of a directory); `ui/chrome.lua` draws everything around the image.
 - **Undo a blacklist**: `ctrl+shift+z` (`blacklist.undo`) restores the entry blacklisted last and shows it (a
   directory opens at its first image); repeat to go further back.
 
+## Archives (zip, rar, 7z)
+
+`.zip`/`.cbz`, `.rar`/`.cbr` and `.7z`/`.cb7` files behave like directories: they are listed next to the other
+sub directories, `shift+down` and friends walk into them, they expand in the side panel and `open_path` on one shows
+its first image. Nothing is extracted: `/a/b/c.zip/sub/1.png` is the entry `sub/1.png` of `/a/b/c.zip` (`src/vfs.rs`
+resolves such paths for `host.stat`, `host.list_dir*` and the image loader, `src/archive.rs` reads the formats).
+An archive's entry list is read once and kept until the file changes (8 archives are remembered); a zip stays open for
+random access, an image of a rar or 7z is decompressed on demand, so very large *solid* archives are slower to
+page through. Directories inside an archive are the ones implied by the entry paths. Encrypted archives and archives
+inside archives are not supported (the image just fails to load). The pixiv profile keeps archives, as directories.
+Tests: `tests/archives.rs`; the archives are made by code in `tests/common/mod.rs` (zip and 7z with the crates, rar5
+written by hand since only the proprietary tool can create rar), so no binary files live in the repository.
+
 ## Smooth image switching
 
 Decoding and scaling both happen off the UI thread. Workers decode the images around the one on screen
@@ -148,4 +161,4 @@ if it is needed later.
 
 * Text uses a built-in 8x8 ASCII font; other characters show as `?`.
 * Scaling runs on the UI thread (cached per image and window size); HiDPI scale factors are not applied.
-* No EXIF orientation, animated GIF playback or archive/FTP support yet.
+* No EXIF orientation, animated GIF playback, FTP or archives inside archives yet.

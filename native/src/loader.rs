@@ -281,8 +281,10 @@ fn evict(inner: &mut Inner, budget: usize) {
 }
 
 fn decode(path: &Path) -> Result<Decoded, String> {
-    let reader = image::ImageReader::open(path)
-        .and_then(|r| r.with_guessed_format())
+    // from the disk or from inside an archive (nothing is extracted)
+    let bytes = crate::vfs::read(&path.to_string_lossy())?;
+    let reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
         .map_err(|e| e.to_string())?;
     let rgba = reader.decode().map_err(|e| e.to_string())?.into_rgba8();
     Ok(Decoded { width: rgba.width(), height: rgba.height(), rgba: rgba.into_raw() })

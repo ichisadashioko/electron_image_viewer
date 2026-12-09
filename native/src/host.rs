@@ -1,7 +1,9 @@
 //! The `host` table exposed to Lua: file system, image requests, window requests, JSON.
 //! Everything here is mechanism; all behaviour lives in the Lua scripts.
 
+use crate::archive;
 use crate::loader::Loader;
+use crate::vfs::{self, Entry};
 use crate::render::{Clip, DrawOp};
 use mlua::{Lua, LuaSerdeExt, Result as LuaResult, Table, Value};
 use std::cell::RefCell;
@@ -10,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::mpsc;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Instant, UNIX_EPOCH};
 
 /// Command line options, handed to Lua as `host.args`.
 #[derive(Clone, Default, Debug)]
@@ -84,31 +86,14 @@ impl HostState {
 
 pub type Shared = Rc<RefCell<HostState>>;
 
-fn millis(time: std::io::Result<SystemTime>) -> f64 {
-    time.ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map_or(0.0, |d| d.as_secs_f64() * 1000.0)
-}
-
-#[cfg(unix)]
-fn ctime_ms(meta: &fs::Metadata) -> f64 {
-    use std::os::unix::fs::MetadataExt;
-    meta.ctime() as f64 * 1000.0 + meta.ctime_nsec() as f64 / 1e6
-}
-
-#[cfg(not(unix))]
-fn ctime_ms(meta: &fs::Metadata) -> f64 {
-    millis(meta.created())
-}
-
-fn metadata_table(lua: &Lua, name: &str, meta: &fs::Metadata) -> LuaResult<Table> {
+fn metadata_table(lua: &Lua, entry: &Entry) -> LuaResult<Table> {
     let t = lua.create_table()?;
-    t.set("name", name)?;
-    t.set("is_dir", meta.is_dir())?;
-    t.set("is_file", meta.is_file())?;
-    t.set("size", meta.len() as f64)?;
-    t.set("mtime", millis(meta.modified()))?;
-    t.set("ctime", ctime_ms(meta))?;
+    t.set("name", entry.name.as_str())?;
+    t.set("is_dir", entry.is_dir)?;
+    t.set("is_file", entry.is_file)?;
+    t.set("size", entry.size as f64)?;
+    t.set("mtime", entry.mtime)?;
+    t.set("ctime", entry.ctime)?;
     Ok(t)
 }
 
@@ -126,7 +111,7 @@ pub struct Listing {
 }
 
 pub enum ListMsg {
-    Chunk(Vec<(String, fs::Metadata)>),
+    Chunk(Vec<Entry>),
     Done,
     Failed,
 }
@@ -155,41 +140,66 @@ pub fn is_pixiv_name(name: &str) -> bool {
     digits(id) && digits(page)
 }
 
-fn start_listing(dir: String, filter: ListFilter) -> Listing {
+/// Wait while the read is paused; false when it was cancelled.
+fn keep_going(control: &ListControl) -> bool {
     use std::sync::atomic::Ordering;
+    // paused: wait (a paused read costs nothing) until resumed or cancelled
+    while control.paused.load(Ordering::Relaxed) && !control.cancelled.load(Ordering::Relaxed) {
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    !control.cancelled.load(Ordering::Relaxed)
+}
+
+fn start_listing(dir: String, filter: ListFilter) -> Listing {
     let (tx, rx) = mpsc::channel();
     let control = std::sync::Arc::new(ListControl::default());
     let thread_control = control.clone();
     std::thread::spawn(move || {
-        let Ok(read) = fs::read_dir(&dir) else {
-            let _ = tx.send(ListMsg::Failed);
-            return;
-        };
-
         let mut chunk = Vec::with_capacity(LIST_CHUNK);
-        for entry in read.filter_map(|e| e.ok()) {
-            // paused: wait (a paused read costs nothing) until resumed or cancelled
-            while thread_control.paused.load(Ordering::Relaxed) && !thread_control.cancelled.load(Ordering::Relaxed) {
-                std::thread::sleep(std::time::Duration::from_millis(25));
-            }
-            if thread_control.cancelled.load(Ordering::Relaxed) {
+
+        if let Some((archive_path, inner)) = archive::split(&dir) {
+            // inside an archive: the entry list comes from the archive's index
+            let Some(entries) = vfs::archive_children(&archive_path, &inner) else {
+                let _ = tx.send(ListMsg::Failed);
                 return;
+            };
+            for entry in entries {
+                if !keep_going(&thread_control) {
+                    return;
+                }
+                if filter.exclude.contains(&entry.name) || (filter.pixiv && entry.is_file && !is_pixiv_name(&entry.name)) {
+                    continue;
+                }
+                chunk.push(entry);
+                if chunk.len() >= LIST_CHUNK && tx.send(ListMsg::Chunk(std::mem::take(&mut chunk))).is_err() {
+                    return;
+                }
             }
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if filter.exclude.contains(&name) {
-                continue;
-            }
-            // a plain file that is not named like a pixiv page is left out without even a stat
-            if filter.pixiv && entry.file_type().is_ok_and(|t| t.is_file()) && !is_pixiv_name(&name) {
-                continue;
-            }
-            let Ok(meta) = fs::metadata(entry.path()) else { continue }; // follows symlinks
-            if filter.pixiv && meta.is_file() && !is_pixiv_name(&name) {
-                continue; // a link to a file
-            }
-            chunk.push((name, meta));
-            if chunk.len() >= LIST_CHUNK {
-                if tx.send(ListMsg::Chunk(std::mem::take(&mut chunk))).is_err() {
+        } else {
+            let Ok(read) = fs::read_dir(&dir) else {
+                let _ = tx.send(ListMsg::Failed);
+                return;
+            };
+            for entry in read.filter_map(|e| e.ok()) {
+                if !keep_going(&thread_control) {
+                    return;
+                }
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if filter.exclude.contains(&name) {
+                    continue;
+                }
+                // a plain file that is not named like a pixiv page (and is no archive, which is a
+                // directory here) is left out without even a stat
+                let leave_out = |name: &str| filter.pixiv && !is_pixiv_name(name) && archive::kind_of(name).is_none();
+                if entry.file_type().is_ok_and(|t| t.is_file()) && leave_out(&name) {
+                    continue;
+                }
+                let Ok(meta) = fs::metadata(entry.path()) else { continue }; // follows symlinks
+                if meta.is_file() && leave_out(&name) {
+                    continue; // a link to a file
+                }
+                chunk.push(Entry::from_meta(&name, &meta));
+                if chunk.len() >= LIST_CHUNK && tx.send(ListMsg::Chunk(std::mem::take(&mut chunk))).is_err() {
                     return; // cancelled: the receiver is gone
                 }
             }
@@ -204,20 +214,23 @@ fn start_listing(dir: String, filter: ListFilter) -> Listing {
 
 /// Entries of a directory sorted by name (byte order); unreadable entries are skipped.
 fn list_dir(lua: &Lua, dir: &str) -> LuaResult<Option<Table>> {
-    let Ok(read) = fs::read_dir(dir) else { return Ok(None) };
-
-    let mut entries: Vec<(String, fs::Metadata)> = read
-        .filter_map(|e| e.ok())
-        .filter_map(|e| {
-            let meta = fs::metadata(e.path()).ok()?; // follows symlinks
-            Some((e.file_name().to_string_lossy().into_owned(), meta))
-        })
-        .collect();
-    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut entries: Vec<Entry> = if let Some((archive_path, inner)) = archive::split(dir) {
+        let Some(entries) = vfs::archive_children(&archive_path, &inner) else { return Ok(None) };
+        entries
+    } else {
+        let Ok(read) = fs::read_dir(dir) else { return Ok(None) };
+        read.filter_map(|e| e.ok())
+            .filter_map(|e| {
+                let meta = fs::metadata(e.path()).ok()?; // follows symlinks
+                Some(Entry::from_meta(&e.file_name().to_string_lossy(), &meta))
+            })
+            .collect()
+    };
+    entries.sort_by(|a, b| a.name.cmp(&b.name));
 
     let out = lua.create_table()?;
-    for (i, (name, meta)) in entries.iter().enumerate() {
-        out.set(i + 1, metadata_table(lua, name, meta)?)?;
+    for (i, entry) in entries.iter().enumerate() {
+        out.set(i + 1, metadata_table(lua, entry)?)?;
     }
     Ok(Some(out))
 }
@@ -322,9 +335,9 @@ pub fn install(lua: &Lua, state: Shared, args: &Args) -> LuaResult<()> {
                     loop {
                         match rx.try_recv() {
                             Ok(ListMsg::Chunk(chunk)) => {
-                                for (name, meta) in chunk {
+                                for entry in chunk {
                                     n += 1;
-                                    entries.set(n, metadata_table(lua, &name, &meta)?)?;
+                                    entries.set(n, metadata_table(lua, &entry)?)?;
                                 }
                             }
                             Ok(ListMsg::Done) => { done = true; break; }
@@ -366,12 +379,9 @@ pub fn install(lua: &Lua, state: Shared, args: &Args) -> LuaResult<()> {
     )?;
     host.set(
         "stat",
-        lua.create_function(|lua, p: String| match fs::metadata(&p) {
-            Ok(meta) => {
-                let name = Path::new(&p).file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned());
-                Ok(Some(metadata_table(lua, &name, &meta)?))
-            }
-            Err(_) => Ok(None),
+        lua.create_function(|lua, p: String| match vfs::stat(&p) {
+            Some(entry) => Ok(Some(metadata_table(lua, &entry)?)),
+            None => Ok(None),
         })?,
     )?;
     host.set("write_text", lua.create_function(|_, (p, text): (String, String)| Ok(fs::write(p, text).is_ok()))?)?;

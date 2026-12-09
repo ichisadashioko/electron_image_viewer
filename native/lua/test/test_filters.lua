@@ -296,3 +296,67 @@ T.test('the panel menu blacklists entries and ctrl+shift+z brings the last one b
     T.eq(#app.blacklist.list(), 0)
     T.falsy(app.commands.execute('blacklist.undo'), 'nothing left to restore')
 end)
+
+
+-- ---- archives ----
+
+local function copy_fixture(name, to)
+    -- the test harness made these archives (tests/common/mod.rs)
+    local f = assert(io.open(os.getenv('VIEWER_TEST_ARCHIVES') .. '/' .. name, 'rb'))
+    local bytes = f:read('a')
+    f:close()
+    local out = assert(io.open(to, 'wb'))
+    out:write(bytes)
+    out:close()
+end
+
+for _, ext in ipairs({ 'zip', 'rar' }) do
+    T.test('a ' .. ext .. ' archive is browsed like a directory', function()
+        local library = make_dir('arch_' .. ext, { 'loose.png' })
+        local archive = library .. '/comic.' .. ext
+        copy_fixture('sample.' .. ext, archive)
+
+        local app = App.create(host, { config_dir = root .. '/cfg_arch_' .. ext })
+        app.start({})
+
+        -- the archive is a directory to stat and to the library, its images and folders are inside
+        T.truthy(host.stat(archive).is_dir)
+        local names = {}
+        for _, e in ipairs(app.library.entries(archive)) do names[#names + 1] = e.name end
+        T.eq(names, { 'album', 'cover.png' })
+        local album = {}
+        for _, e in ipairs(app.library.entries(archive .. '/album')) do album[#album + 1] = e.name end
+        T.eq(album, { '1.png', '2.png' })
+
+        -- opening it shows an image from inside, decoded without extracting anything
+        app.state.locations = { library }
+        T.truthy(app.open_path(archive))
+        T.settle(app.panel)
+        T.truthy(app.state.showing_path:find(archive, 1, true), 'showing ' .. tostring(app.state.showing_path))
+        T.eq(app.state.showing_parent:sub(1, #archive), archive)
+
+        -- going through the images moves inside the archive
+        app.open_path(archive .. '/cover.png')
+        T.settle(app.panel)
+        T.eq(app.state.showing_path, archive .. '/cover.png')
+        local view = host.current_view()
+        T.truthy(view and view[1] == archive .. '/cover.png')
+
+        -- the side panel expands it like any directory
+        app.panel.visible = true
+        app.panel.expanded[library] = true
+        app.panel.expanded[archive] = true
+        T.settle(app.panel)
+        local texts = {}
+        for _, row in ipairs(app.panel.rows()) do texts[#texts + 1] = row.text end
+        local joined = table.concat(texts, '|')
+        T.truthy(joined:find('comic.' .. ext, 1, true) and joined:find('cover.png', 1, true) and joined:find('album', 1, true))
+
+        -- the pixiv profile keeps archives (they are directories), and still drops other files
+        local pixiv = App.create(host, { profile = 'pixiv', config_dir = root .. '/cfg_arch_pixiv_' .. ext })
+        pixiv.start({})
+        local kept = {}
+        for _, e in ipairs(pixiv.library.entries(library)) do kept[#kept + 1] = e.name end
+        T.eq(kept, { 'comic.' .. ext })
+    end)
+end

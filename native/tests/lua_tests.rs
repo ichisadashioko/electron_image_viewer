@@ -6,6 +6,8 @@ use std::fs;
 use std::path::Path;
 use std::rc::Rc;
 
+mod common;
+
 use viewer::host::{self, Args, HostState};
 use viewer::loader::Loader;
 
@@ -36,6 +38,12 @@ fn lua_tests() {
     files.sort();
     assert!(!files.is_empty());
 
+    // archives for the archive tests, made here (no binary files in the repository)
+    let archives = common::temp_dir("lua_archives");
+    common::write_zip(&archives.join("sample.zip"));
+    common::write_rar(&archives.join("sample.rar"));
+    std::env::set_var("VIEWER_TEST_ARCHIVES", &archives);
+
     let mut total = 0;
     let mut all_failures = Vec::new();
     for file in files {
@@ -46,5 +54,6 @@ fn lua_tests() {
     }
 
     println!("{total} Lua tests passed");
+    let _ = fs::remove_dir_all(&archives);
     assert!(all_failures.is_empty(), "failing Lua tests:\n{}", all_failures.join("\n"));
 }

@@ -13,3 +13,4 @@ assets
 *.txt
 styling_dev
 download_electron_binaries
+*.exe
