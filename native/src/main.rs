@@ -38,6 +38,9 @@ struct App {
     cursor: (f64, f64),
 }
 
+/// Internal flag: the session snapshot (JSON) arrives on stdin, written by the parent window.
+const STATE_FROM_STDIN: &str = "--state-from-stdin";
+
 fn parse_args() -> (Args, Vec<String>) {
     let raw: Vec<String> = std::env::args().skip(1).collect();
     let mut args = Args { profile: std::env::var("VIEWER_PROFILE").ok(), ..Args::default() };
@@ -46,8 +49,12 @@ fn parse_args() -> (Args, Vec<String>) {
             args.profile = Some(v.to_string());
         } else if let Some(v) = arg.strip_prefix("--config-dir=") {
             args.config_dir = Some(v.to_string());
-        } else if let Some(v) = arg.strip_prefix("--state=") {
-            args.state = Some(v.to_string());
+        } else if arg == STATE_FROM_STDIN {
+            // the window that opened this one sends its session over the pipe (no argv size limit)
+            let mut text = String::new();
+            if std::io::Read::read_to_string(&mut std::io::stdin(), &mut text).is_ok() && !text.is_empty() {
+                args.state = Some(text);
+            }
         } else if !arg.starts_with("--") {
             args.path = Some(arg.clone());
         }
@@ -150,12 +157,20 @@ impl App {
         if let Some(snapshot) = spawn {
             let mut command = std::process::Command::new(std::env::current_exe().expect("current exe"));
             // same options as this window, but the new one restores the snapshot instead of opening a path
-            command.args(self.raw_args.iter().filter(|a| a.starts_with("--") && !a.starts_with("--state=")));
+            command.args(self.raw_args.iter().filter(|a| a.starts_with("--") && a.as_str() != STATE_FROM_STDIN));
             if !snapshot.is_empty() {
-                command.arg(format!("--state={snapshot}"));
+                command.arg(STATE_FROM_STDIN).stdin(std::process::Stdio::piped());
             }
-            if let Err(error) = command.spawn() {
-                eprintln!("could not open a new window: {error}");
+            match command.spawn() {
+                Ok(mut child) => {
+                    // initial RPC: hand the session over the pipe, then close it
+                    if let Some(mut stdin) = child.stdin.take() {
+                        std::thread::spawn(move || {
+                            let _ = std::io::Write::write_all(&mut stdin, snapshot.as_bytes());
+                        });
+                    }
+                }
+                Err(error) => eprintln!("could not open a new window: {error}"),
             }
         }
 
@@ -303,6 +318,7 @@ impl ApplicationHandler<UserEvent> for App {
                         let _ = ev.set("x", self.cursor.0);
                         let _ = ev.set("y", self.cursor.1);
                         let _ = ev.set("ctrl", self.modifiers.control_key());
+                        let _ = ev.set("shift", self.modifiers.shift_key());
                         self.call("on_mouse", ev);
                     }
                 }

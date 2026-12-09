@@ -34,6 +34,8 @@ function observe_visible(element, callback, root) {
  *   first_image_in(path) -> string|null
  *   parent_of(path) -> string
  *   open_image({filepath, parent, gallery_root})
+ *   stream_children?(path, {on_chunk, on_done, on_error}) -> cancel   continuous reading; when given, it
+ *                                          replaces list_children and sort_names(path, names) sorts the result
  *   observe(element, callback)?            override how "more" rows are detected (tests)
  *   scroll_root?                           scrolling element, used to keep the view steady
  *   expanded?: Set<string>                 directories to (re)expand, updated as the user expands
@@ -41,6 +43,7 @@ function observe_visible(element, callback, root) {
  */
 function create_listing(services) {
     const expanded = services.expanded || new Set();
+    const models = new Map(); // expanded directory path -> its window model
     const page_size = services.page_size || PAGE_SIZE;
     const step = services.step || STEP;
     const observe = services.observe || ((el, cb) => observe_visible(el, cb, services.scroll_root));
@@ -71,7 +74,7 @@ function create_listing(services) {
     function on_click(event, entry, name_div, li) {
         const local_path = entry.filepath;
 
-        if (event.ctrlKey) {
+        if (event.ctrlKey || event.shiftKey) {
             // open the first image found below this location
             const first = services.first_image_in(local_path);
             if (first != null) {
@@ -87,6 +90,7 @@ function create_listing(services) {
         if (name_div.classList.contains('expanded')) {
             name_div.classList.remove('expanded');
             expanded.delete(local_path);
+            stop_loading(local_path);
             const container = li.querySelector('.child_container');
             if (container) {
                 clear(container);
@@ -113,29 +117,81 @@ function create_listing(services) {
     }
 
     function expand_directory(entry, name_div, li) {
-        let names;
-        try {
-            names = services.list_children(entry.filepath);
-        } catch (error) {
-            console.log('cannot list', entry.filepath, error);
-            return;
-        }
-
-        if (names.length === 0) {
-            // TODO handle empty directory
-            return;
-        }
-
         let container = li.querySelector('.child_container');
         if (container == null) {
             container = h('div', { class: 'child_container' });
             li.appendChild(container);
         }
 
-        const model = { entry, names, offset: 0, container };
-        render_window(model);
+        const model = { entry, names: [], offset: 0, container, loading: false, cancel: null };
+        models.set(entry.filepath, model);
+
+        if (services.stream_children) {
+            // show the first entries at once; the rest keeps loading and is sorted when complete
+            model.loading = true;
+            model.cancel = services.stream_children(entry.filepath, {
+                on_chunk: (names) => {
+                    const was_filling = model.names.length < model.offset + page_size;
+                    model.names.push(...names);
+                    if (was_filling) {
+                        render_window(model);
+                    } else {
+                        update_status(model);
+                    }
+                },
+                on_done: (names) => {
+                    model.loading = false;
+                    model.cancel = null;
+                    model.names = services.sort_names ? services.sort_names(entry.filepath, names) : names;
+                    model.offset = 0;
+                    render_window(model);
+                },
+                on_error: (error) => {
+                    console.log('cannot list', entry.filepath, error);
+                    model.loading = false;
+                    model.cancel = null;
+                    clear(container);
+                    name_div.classList.remove('expanded');
+                    expanded.delete(entry.filepath);
+                },
+            });
+            render_window(model);
+        } else {
+            try {
+                model.names = services.list_children(entry.filepath);
+            } catch (error) {
+                console.log('cannot list', entry.filepath, error);
+            }
+            if (model.names.length === 0) {
+                // TODO handle empty directory
+                models.delete(entry.filepath);
+                li.removeChild(container);
+                return;
+            }
+            render_window(model);
+        }
+
         name_div.classList.add('expanded');
         expanded.add(entry.filepath);
+    }
+
+    function stop_loading(path) {
+        const model = models.get(path);
+        if (model && model.cancel) {
+            model.cancel();
+        }
+        models.delete(path);
+    }
+
+    function status_text(model) {
+        return `Loading\u2026 ${model.names.length} entries (sorted when complete)`;
+    }
+
+    function update_status(model) {
+        const row = model.container.children.find((c) => c.classList.contains('listing_status'));
+        if (row) {
+            row.textContent = status_text(model);
+        }
     }
 
     function more_row(model, text, direction) {
@@ -151,6 +207,9 @@ function create_listing(services) {
         model.offset = win.offset;
 
         clear(container);
+        if (model.loading) {
+            container.appendChild(h('div', { class: 'listing_more listing_status ui_text', text: status_text(model) }));
+        }
         if (win.before > 0) {
             container.appendChild(more_row(model, `↑ ${win.before} more above`, 'up'));
         }

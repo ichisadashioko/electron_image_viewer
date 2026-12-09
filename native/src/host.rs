@@ -7,7 +7,9 @@ use mlua::{Lua, LuaSerdeExt, Result as LuaResult, Table, Value};
 use std::cell::RefCell;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::mpsc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 /// Command line options, handed to Lua as `host.args`.
@@ -38,6 +40,9 @@ pub struct HostState {
     pub reload: Option<String>,
     /// The snapshot handed back to the scripts after a reload.
     pub stash: Option<String>,
+    /// Directory listings being read on background threads, by handle.
+    pub listings: HashMap<u32, mpsc::Receiver<ListMsg>>,
+    pub next_listing: u32,
     pub redraw_at: Option<f64>,
     pub window_size: (u32, u32),
 }
@@ -57,6 +62,8 @@ impl HostState {
             cursor_visible: None,
             reload: None,
             stash: None,
+            listings: HashMap::new(),
+            next_listing: 1,
             redraw_at: None,
             window_size: (1280, 720),
         }
@@ -91,6 +98,42 @@ fn metadata_table(lua: &Lua, name: &str, meta: &fs::Metadata) -> LuaResult<Table
     t.set("mtime", millis(meta.modified()))?;
     t.set("ctime", ctime_ms(meta))?;
     Ok(t)
+}
+
+/// What a background directory read sends back.
+pub enum ListMsg {
+    Chunk(Vec<(String, fs::Metadata)>),
+    Done,
+    Failed,
+}
+
+const LIST_CHUNK: usize = 500;
+
+/// Read a directory on a thread, in arrival order, `LIST_CHUNK` entries at a time.
+fn start_listing(dir: String) -> mpsc::Receiver<ListMsg> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let Ok(read) = fs::read_dir(&dir) else {
+            let _ = tx.send(ListMsg::Failed);
+            return;
+        };
+
+        let mut chunk = Vec::with_capacity(LIST_CHUNK);
+        for entry in read.filter_map(|e| e.ok()) {
+            let Ok(meta) = fs::metadata(entry.path()) else { continue }; // follows symlinks
+            chunk.push((entry.file_name().to_string_lossy().into_owned(), meta));
+            if chunk.len() >= LIST_CHUNK {
+                if tx.send(ListMsg::Chunk(std::mem::take(&mut chunk))).is_err() {
+                    return; // cancelled: the receiver is gone
+                }
+            }
+        }
+        if !chunk.is_empty() && tx.send(ListMsg::Chunk(chunk)).is_err() {
+            return;
+        }
+        let _ = tx.send(ListMsg::Done);
+    });
+    rx
 }
 
 /// Entries of a directory sorted by name (byte order); unreadable entries are skipped.
@@ -177,6 +220,57 @@ pub fn install(lua: &Lua, state: Shared, args: &Args) -> LuaResult<()> {
 
     // ---- file system ----
     host.set("list_dir", lua.create_function(|lua, dir: String| list_dir(lua, &dir))?)?;
+    // continuous reading: list_dir_start -> handle, list_dir_poll(handle) -> {entries, done, failed}
+    let s = state.clone();
+    host.set(
+        "list_dir_start",
+        lua.create_function(move |_, dir: String| {
+            let mut st = s.borrow_mut();
+            let id = st.next_listing;
+            st.next_listing += 1;
+            st.listings.insert(id, start_listing(dir));
+            Ok(id)
+        })?,
+    )?;
+    let s = state.clone();
+    host.set(
+        "list_dir_poll",
+        lua.create_function(move |lua, id: u32| {
+            let out = lua.create_table()?;
+            let entries = lua.create_table()?;
+            let (mut done, mut failed) = (false, false);
+            let mut st = s.borrow_mut();
+            match st.listings.get(&id) {
+                None => failed = true,
+                Some(rx) => {
+                    let mut n = 0;
+                    loop {
+                        match rx.try_recv() {
+                            Ok(ListMsg::Chunk(chunk)) => {
+                                for (name, meta) in chunk {
+                                    n += 1;
+                                    entries.set(n, metadata_table(lua, &name, &meta)?)?;
+                                }
+                            }
+                            Ok(ListMsg::Done) => { done = true; break; }
+                            Ok(ListMsg::Failed) => { failed = true; break; }
+                            Err(mpsc::TryRecvError::Empty) => break,
+                            Err(mpsc::TryRecvError::Disconnected) => { failed = true; break; }
+                        }
+                    }
+                }
+            }
+            if done || failed {
+                st.listings.remove(&id);
+            }
+            out.set("entries", entries)?;
+            out.set("done", done)?;
+            out.set("failed", failed)?;
+            Ok(out)
+        })?,
+    )?;
+    let s = state.clone();
+    host.set("list_dir_cancel", lua.create_function(move |_, id: u32| { s.borrow_mut().listings.remove(&id); Ok(()) })?)?;
     host.set(
         "stat",
         lua.create_function(|lua, p: String| match fs::metadata(&p) {

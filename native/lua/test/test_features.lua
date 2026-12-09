@@ -66,6 +66,7 @@ T.test('a huge directory contributes one window of rows, not every entry', funct
     app.state.locations = { big }
     app.panel.visible = true
     app.panel.expanded[big] = true
+    T.settle(app.panel)
 
     local rows = app.panel.rows()
     T.eq(#nodes(rows), windowed.PAGE_SIZE)
@@ -80,6 +81,7 @@ T.test('scrolling slides the window down and back up, keeping the view steady', 
     app.state.locations = { big }
     app.panel.visible = true
     app.panel.expanded[big] = true
+    T.settle(app.panel)
 
     local function first_visible_node(panel)
         local rows = panel.rows()
@@ -129,6 +131,7 @@ T.test('the end of the directory is reachable and has no "more below" row', func
     app.state.locations = { big }
     app.panel.visible = true
     app.panel.expanded[big] = true
+    T.settle(app.panel)
     for _ = 1, 2000 do app.on_wheel(1, 20, 20) end
     local rows = app.panel.rows()
     T.eq(find_more(rows, 'down'), nil)
@@ -138,14 +141,15 @@ end)
 
 T.test('the listing is read once per expansion, not per frame', function()
     local calls = 0
-    local counting = wrap({ list_dir = function(dir)
+    local counting = wrap({ list_dir_start = function(dir)
         if dir == big then calls = calls + 1 end
-        return host.list_dir(dir)
+        return host.list_dir_start(dir)
     end })
     local app = new_app(counting)
     app.state.locations = { big }
     app.panel.visible = true
     app.panel.expanded[big] = true
+    T.settle(app.panel)
 
     local g = { width = 1280, height = 720, rect = function() end, text = function() end, clip = function() end, measure = function() return 0 end }
     for _ = 1, 20 do app.on_draw(g) end
@@ -157,6 +161,7 @@ T.test('the listing is read once per expansion, not per frame', function()
     app.on_mouse({ button = 'left', x = 20, y = 8 + 1 * 20 + 5 }) -- row 2: the location
     T.eq(app.panel.dirs[big], nil)
     app.on_mouse({ button = 'left', x = 20, y = 8 + 1 * 20 + 5 })
+    T.settle(app.panel)
     app.on_draw(g)
     T.eq(calls, 2)
 
@@ -170,12 +175,61 @@ T.test('clicking a "more" row slides the window too', function()
     app.state.locations = { big }
     app.panel.visible = true
     app.panel.expanded[big] = true
+    T.settle(app.panel)
     local idx = find_more(app.panel.rows(), 'down')
     app.panel.scroll = math.max(0, (idx - 8) * 20) -- bring it into the panel
     local rows = app.panel.rows()
     idx = find_more(rows, 'down')
     app.on_mouse({ button = 'left', x = 20, y = 8 + (idx - 1) * 20 + 5 - app.panel.scroll })
     T.truthy(find_more(app.panel.rows(), 'up'))
+end)
+
+T.test('entries show while the directory is still being read, sorted only when complete', function()
+    local script = {
+        { entries = { 'c.png', 'a.png', 'b.png' }, done = false },
+        { entries = { 'e.png', 'd.png' }, done = false },
+        { entries = {}, done = true },
+    }
+    local step, cancelled = 0, nil
+    local fake = wrap({
+        list_dir_start = function() return 7 end,
+        list_dir_poll = function(handle)
+            step = step + 1
+            local s = script[math.min(step, #script)]
+            local entries = {}
+            for i, n in ipairs(s.entries) do entries[i] = { name = n, is_dir = false } end
+            return { entries = entries, done = s.done, failed = false }
+        end,
+        list_dir_cancel = function(handle) cancelled = handle end,
+    })
+    local app = new_app(fake)
+    app.state.locations = { big }
+    app.panel.visible = true
+    app.panel.expanded[big] = true
+
+    local function names()
+        local out = {}
+        for _, r in ipairs(app.panel.rows()) do
+            if r.kind == 'node' and r.path ~= big then out[#out + 1] = r.text:match('%S+') end
+        end
+        return out
+    end
+    local function status()
+        for _, r in ipairs(app.panel.rows()) do if r.kind == 'status' then return r.text end end
+    end
+
+    -- every rows() call polls the read once
+    T.eq(names(), { 'c.png', 'a.png', 'b.png' }, 'first entries shown in arrival order')
+    T.truthy(status():find('5 entries'), 'status row while loading')
+    T.eq(names(), { 'a.png', 'b.png', 'c.png', 'd.png', 'e.png' }, 'sorted once complete')
+    T.eq(status(), nil, 'status row is gone')
+
+    -- collapsing a directory that is still loading cancels the read
+    step = 0
+    app.panel.invalidate()
+    names()
+    app.panel.invalidate()
+    T.eq(cancelled, 7)
 end)
 
 -- ---- cursor ----
@@ -256,6 +310,7 @@ T.test('window.new hands the session to the new window', function()
     app.state.skip_count = 3
     app.state.locations[#app.state.locations + 1] = big
     app.panel.expanded[big] = true
+    T.settle(app.panel)
     app.panel.scroll = 40
 
     T.eq(app.commands.execute('window.new'), true)
@@ -275,6 +330,73 @@ T.test('window.new hands the session to the new window', function()
     T.truthy(second.panel.expanded[big], 'expanded directories are restored')
     T.eq(second.panel.scroll, 40)
     T.falsy(second.panel.visible == nil)
+end)
+
+-- ---- history and key sequences ----
+
+T.test('history goes back and forward, and a new jump drops the forward part', function()
+    local h = require('lib.history').new(3)
+    local e = function(n) return { path = '/g/' .. n .. '.png', root = '/g' } end
+    T.eq(h.back(), nil)
+    h.record(e(1)) h.record(e(2)) h.record(e(2)) h.record(e(3))
+    T.eq(h.size(), 3)
+    T.eq(h.back().path, '/g/2.png')
+    T.eq(h.back().path, '/g/1.png')
+    T.eq(h.back(), nil)
+    T.eq(h.forward().path, '/g/2.png')
+    h.record(e(9))
+    T.eq(h.forward(), nil)
+    T.eq(h.back().path, '/g/2.png')
+end)
+
+T.test('default keys: shift+arrows change gallery, "shift+enter" then arrow walks the history', function()
+    local kb = require('lib.keybindings')
+    local keymap = kb.build_keymap(kb.DEFAULT_KEYBINDINGS, {})
+    local m = kb.new_sequence_matcher(function() return keymap end, {})
+    T.eq(m.feed('shift+right').command, 'nav.next_force')
+    T.eq(m.feed('shift+down').command, 'nav.next_directory')
+    T.eq(m.feed('ctrl+right'), nil)
+    T.eq(m.feed('down'), nil)
+
+    local b, pending = m.feed('shift+enter')
+    T.eq(b, nil) T.eq(pending, true)
+    T.eq(m.feed('left').command, 'nav.history_back')
+    T.eq(m.is_pending(), false)
+    m.feed('shift+enter')
+    T.eq(m.feed('right').command, 'nav.history_forward')
+    m.feed('shift+enter')
+    T.eq(m.feed('f').command, 'view.fullscreen.toggle', 'a chord that breaks a sequence is handled on its own')
+    T.eq(kb.normalize_chord('Shift+Enter ArrowLeft'), 'shift+enter left')
+    T.eq(kb.normalize_chord('shift+bogus+enter left'), nil)
+end)
+
+T.test('the app walks back and forward through viewed images', function()
+    local gallery = root .. '/history_gallery'
+    host.mkdir(gallery)
+    for _, n in ipairs({ '1.png', '2.png', '3.png' }) do host.write_text(gallery .. '/' .. n, 'x') end
+    local app = new_app()
+    app.open_path(gallery)
+    local function name() return host.current_view()[1]:match('[^/]+$') end
+    local function chord(first, second)
+        app.on_key({ key = 'enter', shift = true })
+        app.on_key({ key = second })
+    end
+    T.eq(name(), '1.png')
+    app.on_key({ key = 'right' }) app.on_key({ key = 'right' })
+    T.eq(name(), '3.png')
+    chord('shift+enter', 'left')
+    T.eq(name(), '2.png')
+    chord('shift+enter', 'left')
+    T.eq(name(), '1.png')
+    chord('shift+enter', 'left')
+    T.eq(name(), '1.png', 'nothing before the first image')
+    chord('shift+enter', 'right')
+    chord('shift+enter', 'right')
+    T.eq(name(), '3.png')
+    -- going back does not itself become history: left still moves one image
+    chord('shift+enter', 'left')
+    app.on_key({ key = 'right' })
+    T.eq(name(), '3.png')
 end)
 
 T.test('cleanup', function() host.remove_all(root) end)

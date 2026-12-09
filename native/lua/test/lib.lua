@@ -24,6 +24,14 @@ local function show(v)
     return '{' .. table.concat(parts, ', ') .. '}'
 end
 
+--- Wait (up to 5s) until the panel's background directory reads have finished.
+function T.settle(panel)
+    local deadline = os.clock() + 5
+    panel.rows()
+    while panel.is_loading() and os.clock() < deadline do panel.rows() end
+    T.truthy(not panel.is_loading(), 'the directory read finished')
+end
+
 function T.test(name, fn)
     T.tests[#T.tests + 1] = { name = name, fn = fn }
 end

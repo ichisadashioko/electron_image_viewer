@@ -51,11 +51,19 @@ path, `o` next sort method, `F5` reload scripts, `q` quit. Mouse: left/right cli
 
 * **Cursor**: hidden after `state.cursor_hide_delay` seconds (default 2, `0` disables; set it from
   `init.lua`) of resting on the image; any mouse move/click shows it again. It never hides over the panel.
-* **`ctrl+n`** opens a new window process with `--state=<json>`: same image or spread, settings, locations,
-  expanded directories and panel state. (`app.snapshot()` is the same snapshot `F5` uses.)
+* **`ctrl+n`** opens a new window process and sends it the session over its stdin pipe
+  (`--state-from-stdin`, no argv size limit): same image or spread, settings, locations, expanded
+  directories and panel state. (`app.snapshot()` is the same snapshot `F5` uses.)
+* **Gallery keys** use shift: `shift+left/right` cross directories, `shift+up/down` jump to the
+  previous/next directory. `shift+click` on a directory opens its first image.
+* **History**: `shift+enter` then `left` / `right` goes back / forward through the images you viewed
+  (a key sequence, like a vscode chord: write `"key": "shift+enter left"` in `keybindings.json`).
 * **Big directories**: an expanded directory contributes at most 200 rows. Scrolling to the "more above/below"
   row slides the window by 100 entries and keeps the row you were looking at in place. The listing is read
   once per expansion and dropped on collapse.
+* **Continuous listing**: a directory is read on a background thread (`host.list_dir_start/poll/cancel`).
+  The first entries show immediately in arrival order with a "loading..." row; sorting happens only once
+  the whole directory has been read.
 
 ## Known limits
 

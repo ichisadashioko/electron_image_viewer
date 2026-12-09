@@ -50,6 +50,8 @@ function M.create(host, opts)
 
     local keymap = {}
     local toast, prompt
+    local sequences = keybindings.new_sequence_matcher(function() return keymap end, state)
+    local view_history = require('lib.history').new()
     local cursor = { hidden = false, last_move = nil, x = -1, y = -1 }
 
     -- ---- feedback ----
@@ -144,7 +146,7 @@ function M.create(host, opts)
 
     --- Show the page the reader is on. In double page mode the following image of the same
     --- directory is shown next to it.
-    local function show(file_path, root)
+    local function show(file_path, root, options)
         file_path = path.normalize(file_path)
         local dir = path.parent(file_path)
         if dir == nil then return false end
@@ -162,15 +164,19 @@ function M.create(host, opts)
             if state.double_page_manga_mode then pages[1], pages[2] = pages[2], pages[1] end
         end
 
+        if not (options and options.record == false) then
+            view_history.record({ path = file_path, root = state.gallery_root })
+        end
+
         host.show(pages)
         host.set_title(string.format('%s%s', idx and (idx .. '/' .. #images .. '  ') or '', file_path))
         prefetch(images, idx)
         return true
     end
-    app.open_image = show
+    app.open_image = function(file_path, root) return show(file_path, root) end
 
     local function rerender()
-        if state.showing_path then show(state.showing_path) end
+        if state.showing_path then show(state.showing_path, nil, { record = false }) end
     end
 
     --- Show the next/previous image of the directory that is showing.
@@ -337,6 +343,12 @@ function M.create(host, opts)
     register('nav.previous_force', { title = 'Previous image, crossing directories', locked = true, run = function() return next_image_crossing(true) end })
     register('nav.next_directory', { title = 'First image of the next directory', locked = true, run = function() return next_directory(false) end })
     register('nav.previous_directory', { title = 'First image of the previous directory', locked = true, run = function() return next_directory(true) end })
+    local function show_from_history(entry)
+        if entry == nil then return false end
+        return show(entry.path, entry.root, { record = false })
+    end
+    register('nav.history_back', { title = 'Back to the previously viewed image', locked = true, run = function() return show_from_history(view_history.back()) end })
+    register('nav.history_forward', { title = 'Forward to the next viewed image', locked = true, run = function() return show_from_history(view_history.forward()) end })
     register('nav.skip_next', { title = 'Skip forward by the skip count (or the argument)', locked = true, run = function(count) return skip(false, count) end })
     register('nav.skip_previous', { title = 'Skip backward by the skip count (or the argument)', locked = true, run = function(count) return skip(true, count) end })
     register('nav.skip_count.set', { title = 'Type the skip count', run = function()
@@ -389,7 +401,8 @@ function M.create(host, opts)
         end
 
         local chord = keybindings.event_to_chord(ev)
-        local binding = chord and keybindings.resolve_binding(keymap, chord, state)
+        if chord == nil then return end -- a lone modifier does not break a pending sequence
+        local binding = sequences.feed(chord)
         if binding then
             app.commands.execute(binding.command, table.unpack(binding.args))
         end

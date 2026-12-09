@@ -52,7 +52,12 @@ The last matching binding wins. Run `keybindings.reload` (bind it to a key) to r
 # new window, cursor, big directories
 
 * `ctrl+n` opens a window that restores the current image/spread, settings, locations and expanded directories
-  (the state travels in the page URL, see `lib/session.js`).
+  (`lib/session.js`). The state is sent over IPC after the new page has loaded, not through the URL.
+* Gallery navigation uses shift: `shift+left/right` cross directories, `shift+up/down` previous/next directory.
+* `shift+enter` then `left`/`right` walks back/forward through viewed images (`lib/history.js`). Key sequences
+  are supported in `keybindings.json`, e.g. `"key": "shift+enter left"`.
+* Directories are read continuously (`lib/dirstream.js`): the first entries show at once and sorting happens
+  after the whole directory has been read.
 * The mouse cursor hides after `state.cursor_hide_delay_ms` (2000) of resting on the image and returns on movement.
 * Directory listings render at most 200 entries per directory; scrolling to the "more above/below" row slides
   the window (`lib/windowed.js`, `ui/listing.js`).

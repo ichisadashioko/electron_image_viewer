@@ -35,7 +35,7 @@ global.document = {
 const opened_windows = [];
 const fake_electron = {
     remote: {
-        BrowserWindow: class { constructor() { opened_windows.push(this); } on() { } once() { } loadFile() { } },
+        BrowserWindow: class { constructor() { opened_windows.push(this); this.webContents = { once() { }, send() { } }; } on() { } once() { } loadFile() { } },
         getCurrentWindow: () => ({ setFullScreen() { }, isFullScreen: () => false }),
     },
 };

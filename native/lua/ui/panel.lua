@@ -51,18 +51,56 @@ function M.new(app, options)
         return 0, 0, math.floor(width * 0.5), math.floor(height * 0.6)
     end
 
-    --- Sorted children of an expanded directory, read once (names only; paths are built per visible row).
+    local function info_of(e)
+        return { filename = e.name, is_dir = e.is_dir, mtime = e.mtime, ctime = e.ctime }
+    end
+
+    --- Pull what the background read has produced so far. Entries show in arrival order while the
+    --- directory is still being read; once complete they are sorted (and the window restarts at the top).
+    local function poll(d)
+        if not d.loading then return end
+        local result = host.list_dir_poll(d.handle)
+        for _, e in ipairs(result.entries) do d.children[#d.children + 1] = info_of(e) end
+        if result.done or result.failed then
+            d.loading = false
+            d.handle = nil
+            if result.done then
+                -- by name first (what host.list_dir does), so methods with ties stay deterministic
+                table.sort(d.children, function(a, b) return a.filename < b.filename end)
+                d.children = sorting.sort(d.children, state.sorting_method)
+                d.offset = 0
+            end
+        end
+    end
+
+    --- Children of an expanded directory: read on a background thread (host.list_dir_start) so the
+    --- first entries show at once; the rest keeps loading and is sorted when complete.
     local function dir_state(dir)
         local d = panel.dirs[dir]
         if d == nil then
-            local infos = {}
-            for _, e in ipairs(host.list_dir(dir) or {}) do
-                infos[#infos + 1] = { filename = e.name, is_dir = e.is_dir, mtime = e.mtime, ctime = e.ctime }
+            if host.list_dir_start then
+                d = { children = {}, offset = 0, loading = true, handle = host.list_dir_start(dir) }
+            else
+                local infos = {}
+                for _, e in ipairs(host.list_dir(dir) or {}) do infos[#infos + 1] = info_of(e) end
+                d = { children = sorting.sort(infos, state.sorting_method), offset = 0, loading = false }
             end
-            d = { children = sorting.sort(infos, state.sorting_method), offset = 0 }
             panel.dirs[dir] = d
         end
+        poll(d)
         return d
+    end
+
+    local function cancel_loading(d)
+        if d and d.loading and d.handle and host.list_dir_cancel then host.list_dir_cancel(d.handle) end
+    end
+
+    --- True while any expanded directory is still being read.
+    function panel.is_loading()
+        for _, d in pairs(panel.dirs) do
+            if d.loading then return true end
+        end
+        return false
     end
 
     local function add_tree(rows, location, dir, depth)
@@ -71,6 +109,9 @@ function M.new(app, options)
         d.offset = win.offset
         local indent = string.rep('  ', depth)
 
+        if d.loading then
+            rows[#rows + 1] = { kind = 'status', text = string.format('%sloading... %d entries (sorted when complete)', indent, #d.children) }
+        end
         if win.before > 0 then
             rows[#rows + 1] = { kind = 'more', dir = dir, direction = 'up', text = string.format('%s^ %d more above', indent, win.before) }
         end
@@ -190,6 +231,7 @@ function M.new(app, options)
 
     --- Forget cached listings (the sorting method changed).
     function panel.invalidate()
+        for _, d in pairs(panel.dirs) do cancel_loading(d) end
         panel.dirs = {}
     end
 
@@ -202,9 +244,9 @@ function M.new(app, options)
     end
 
     function panel.restore(expanded, scroll)
+        panel.invalidate()
         panel.expanded = {}
         for _, p in ipairs(expanded or {}) do panel.expanded[p] = true end
-        panel.dirs = {}
         panel.scroll = scroll or 0
     end
 
@@ -223,10 +265,11 @@ function M.new(app, options)
             shift_window(rows, idx)
         elseif row.kind == 'node' then
             if row.is_dir then
-                if ev.ctrl then
+                if ev.ctrl or ev.shift then
                     app.open_first_image_in(row.path, row.root)
                 elseif panel.expanded[row.path] then
                     panel.expanded[row.path] = nil
+                    cancel_loading(panel.dirs[row.path])
                     panel.dirs[row.path] = nil -- free the listing; it is read again on expand
                 else
                     panel.expanded[row.path] = true
@@ -243,6 +286,7 @@ function M.new(app, options)
         local bx, by, bw, bh = bounds(g.width, g.height)
         local rows = panel.rows()
         clamp_scroll(#rows, g.height)
+        if panel.is_loading() then host.request_redraw_after(0.05) end -- keep polling the background reads
 
         g.rect(bx, by, bw, bh, COLOR.background)
         g.clip(bx, by, bw, bh)
@@ -255,13 +299,13 @@ function M.new(app, options)
             local y = by + PADDING + (i - 1) * ROW_HEIGHT - panel.scroll
             local hovered = panel.mouse_x >= bx and panel.mouse_x < bx + bw
                 and panel.mouse_y >= y and panel.mouse_y < y + ROW_HEIGHT
-            if hovered and row.kind ~= 'heading' then
+            if hovered and row.kind ~= 'heading' and row.kind ~= 'status' then
                 g.rect(bx, y, bw, ROW_HEIGHT, COLOR.hover)
             end
 
             local color = COLOR.text
             if row.kind == 'heading' then color = COLOR.heading
-            elseif row.kind == 'more' then color = COLOR.more
+            elseif row.kind == 'more' or row.kind == 'status' then color = COLOR.more
             elseif row.on or (row.kind == 'node' and row.is_dir) then color = COLOR.accent end
 
             local prefix = ''

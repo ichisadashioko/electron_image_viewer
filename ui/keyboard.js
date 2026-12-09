@@ -1,4 +1,4 @@
-const { event_to_chord, resolve_binding } = require('../lib/keybindings');
+const { event_to_chord, create_sequence_matcher } = require('../lib/keybindings');
 
 const TEXT_INPUT_TAGS = ['INPUT', 'TEXTAREA', 'SELECT'];
 
@@ -9,6 +9,8 @@ const TEXT_INPUT_TAGS = ['INPUT', 'TEXTAREA', 'SELECT'];
  * @param {function(): object[]} get_keymap  current keymap (so it can be reloaded)
  */
 function create_key_handler(state, commands, get_keymap) {
+    const matcher = create_sequence_matcher(get_keymap, state);
+
     return function on_keydown(event) {
         const target = event.target;
         if (target && (TEXT_INPUT_TAGS.includes(target.tagName) || target.isContentEditable)) {
@@ -16,7 +18,15 @@ function create_key_handler(state, commands, get_keymap) {
         }
 
         const chord = event_to_chord(event);
-        const binding = chord && resolve_binding(get_keymap(), chord, state);
+        if (chord == null) {
+            return; // a lone modifier does not break a pending sequence
+        }
+
+        const { binding, pending } = matcher.feed(chord);
+        if (pending) {
+            event.preventDefault();
+            return;
+        }
         if (binding == null) {
             return;
         }

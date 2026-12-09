@@ -9,9 +9,13 @@ const { create_key_handler } = require('./ui/keyboard');
 const { bind_controls } = require('./ui/controls');
 const { create_command_registry } = require('./lib/commands');
 const { target_index, parse_skip_count } = require('./lib/navigation');
-const { open_viewer_window } = require('./lib/window');
+const { open_viewer_window, SESSION_CHANNEL } = require('./lib/window');
 const { build_snapshot, parse_snapshot, apply_snapshot } = require('./lib/session');
 const { create_cursor_autohider } = require('./ui/cursor');
+const { create_history } = require('./lib/history');
+const { stream_directory } = require('./lib/dirstream');
+
+const view_history = create_history();
 const { get_profile } = require('./lib/profiles');
 const {
     DEFAULT_KEYBINDINGS,
@@ -210,7 +214,11 @@ function os_path_split(filepath) {
  * Show the image the reader is on. In double page mode the following image of the
  * same directory is shown next to it.
  */
-function show_single_image(file_info) {
+function show_single_image(file_info, { record = true } = {}) {
+    if (record) {
+        view_history.record(file_info);
+    }
+
     if (!state.double_page) {
         return viewer.show_image(file_info);
     }
@@ -253,7 +261,7 @@ function rerender_current_page() {
         'filepath': state.showing_image_absolute_path,
         'parent': state.showing_image_parent_path,
         'gallery_root': state.showing_image_gallery_root,
-    });
+    }, { record: false });
 }
 
 /**
@@ -1333,6 +1341,14 @@ function toggle_state_flag(key) {
 
 const commands = create_command_registry(state);
 
+function show_from_history(entry) {
+    if (entry == null) {
+        return false;
+    }
+    show_single_image(entry, { record: false });
+    return true;
+}
+
 /** next_image, optionally falling back to the "force" variant */
 function navigate_with_fallback(backward) {
     return next_image(backward) || (state.use_next_image2_fallback && next_image2(backward));
@@ -1348,6 +1364,8 @@ for (const [id, definition] of Object.entries({
     'nav.previous_force': { title: 'Previous image, crossing directories', locked: true, run: () => next_image2(true) },
     'nav.next_directory': { title: 'First image of next directory', locked: true, run: () => show_next_directory(false) },
     'nav.previous_directory': { title: 'First image of previous directory', locked: true, run: () => show_next_directory(true) },
+    'nav.history_back': { title: 'Back to the previously viewed image', locked: true, run: () => show_from_history(view_history.back()) },
+    'nav.history_forward': { title: 'Forward to the next viewed image', locked: true, run: () => show_from_history(view_history.forward()) },
     'nav.skip_next': { title: 'Skip forward by the skip count', locked: true, run: () => skip_next_image(false) },
     'nav.skip_previous': { title: 'Skip backward by the skip count', locked: true, run: () => skip_next_image(true) },
 
@@ -1414,6 +1432,16 @@ const expanded_directories = new Set();
 const listing = create_listing({
     expanded: expanded_directories,
     scroll_root: document.getElementById('popup_container'),
+    // read the directory continuously: the first entries show at once, sorting happens when complete
+    stream_children(local_path, handlers) {
+        return stream_directory(fs.promises.opendir, to_platform_path(local_path), handlers);
+    },
+    sort_names(local_path, names) {
+        return sort_file_info_array_with_state(names.map((filename) => ({
+            filename,
+            filepath: join_path([local_path, filename]),
+        }))).map((info) => info.filename);
+    },
     get_path_info,
     join_path,
     get_filename,
@@ -1491,7 +1519,10 @@ function restore_session(snapshot_text) {
     return true;
 }
 
-restore_session(new URLSearchParams(window.location.search).get('state'));
+// the window that opened this one sends its session over IPC once the page has loaded
+if (electron.ipcRenderer) {
+    electron.ipcRenderer.on(SESSION_CHANNEL, (event, snapshot_text) => restore_session(snapshot_text));
+}
 
 document.body.addEventListener('keydown', create_key_handler(state, commands, () => keymap));
 bind_controls(state, commands, GLOBAL_SORTING_METHOD_ARRAY, (key) => {

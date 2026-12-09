@@ -9,10 +9,13 @@ M.DEFAULT_KEYBINDINGS = {
     { key = 'n', command = 'popup.toggle' },
     { key = 'right', command = 'nav.next' },
     { key = 'left', command = 'nav.previous' },
-    { key = 'ctrl+right', command = 'nav.next_force' },
-    { key = 'ctrl+left', command = 'nav.previous_force' },
-    { key = 'down', command = 'nav.next_directory' },
-    { key = 'up', command = 'nav.previous_directory' },
+    { key = 'shift+right', command = 'nav.next_force' },
+    { key = 'shift+left', command = 'nav.previous_force' },
+    { key = 'shift+down', command = 'nav.next_directory' },
+    { key = 'shift+up', command = 'nav.previous_directory' },
+    -- a sequence: press shift+enter, release, then the arrow (like vscode chords)
+    { key = 'shift+enter left', command = 'nav.history_back' },
+    { key = 'shift+enter right', command = 'nav.history_forward' },
     { key = 'pagedown', command = 'nav.skip_next' },
     { key = 'pageup', command = 'nav.skip_previous' },
     { key = 's', command = 'nav.skip_count.set' },
@@ -41,6 +44,17 @@ end
 --- "Ctrl+Shift+ArrowRight" -> "ctrl+shift+right". Returns nil for an invalid chord.
 function M.normalize_chord(chord)
     if type(chord) ~= 'string' or chord:match('^%s*$') then return nil end
+
+    -- a sequence of chords separated by spaces ("shift+enter left") is normalised per chord
+    local steps = {}
+    for step in chord:gmatch('%S+') do steps[#steps + 1] = step end
+    if #steps > 1 then
+        for i, step in ipairs(steps) do
+            steps[i] = M.normalize_chord(step)
+            if steps[i] == nil then return nil end
+        end
+        return table.concat(steps, ' ')
+    end
 
     -- the key itself may be "+", e.g. "ctrl++"
     local text = chord:match('^%s*(.-)%s*$'):gsub('%+%+$', '+plus')
@@ -144,6 +158,36 @@ function M.resolve_binding(keymap, chord, state)
         end
     end
     return nil
+end
+
+--- Feeds key chords one at a time and resolves multi-step sequences ("shift+enter left").
+--- feed(chord) -> binding | nil, pending. `pending` is true while a longer sequence is still possible;
+--- a chord that breaks a pending sequence is retried on its own.
+function M.new_sequence_matcher(get_keymap, state)
+    local pending = {}
+    local matcher = {}
+
+    local function has_longer(prefix)
+        for _, entry in ipairs(get_keymap()) do
+            if entry.chord:sub(1, #prefix + 1) == prefix .. ' ' and M.evaluate_when(entry.when, state) then return true end
+        end
+        return false
+    end
+
+    function matcher.feed(chord)
+        local sequence = table.concat(pending, ' ')
+        sequence = sequence == '' and chord or (sequence .. ' ' .. chord)
+
+        local binding = M.resolve_binding(get_keymap(), sequence, state)
+        if binding then pending = {} return binding, false end
+        if has_longer(sequence) then pending[#pending + 1] = chord return nil, true end
+        if #pending > 0 then pending = {} return matcher.feed(chord) end
+        return nil, false
+    end
+
+    function matcher.is_pending() return #pending > 0 end
+    function matcher.reset() pending = {} end
+    return matcher
 end
 
 --- Remove // and /* */ comments and trailing commas (outside strings) so plain JSON decoders accept the text.

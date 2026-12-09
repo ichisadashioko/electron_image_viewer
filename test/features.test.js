@@ -210,6 +210,8 @@ test('snapshot round trip and sanitising', () => {
 
 // ---- new window copies the state (drives the real index.js) ----
 
+let fake_ipc;
+
 function load_app(search) {
     const byId = {};
     for (const id of ['preview_view', 'popup_container', 'show_popup_container', 'listing_view', 'sorting_method_container', 'skip_count_input', 'popup_opacity_slider']) {
@@ -221,6 +223,8 @@ function load_app(search) {
     byId.popup_opacity_slider.max = 100;
 
     global.window = { location: { search } };
+    const ipc_listeners = {};
+    fake_ipc = { on: (channel, fn) => { ipc_listeners[channel] = fn; }, deliver: (channel, ...args) => ipc_listeners[channel]({}, ...args) };
     global.document = {
         title: '', body: new FakeEl('body'),
         createElement: (t) => new FakeEl(t),
@@ -232,11 +236,21 @@ function load_app(search) {
 
     const opened = [];
     const fake_electron = {
+        ipcRenderer: { on: (...a) => fake_ipc.on(...a) },
         remote: {
             BrowserWindow: class {
-                constructor() { opened.push(this); }
+                constructor() {
+                    opened.push(this);
+                    this.sent = [];
+                    this.load_listeners = [];
+                    this.webContents = {
+                        once: (name, fn) => { if (name === 'did-finish-load') { this.load_listeners.push(fn); } },
+                        send: (channel, payload) => this.sent.push({ channel, payload }),
+                    };
+                }
                 on() { } once() { }
                 loadFile(file, options) { this.file = file; this.query = options && options.query; }
+                finish_load() { this.load_listeners.forEach((fn) => fn()); }
             },
             getCurrentWindow: () => ({ setFullScreen() { }, isFullScreen: () => false }),
         },
@@ -255,7 +269,7 @@ function load_app(search) {
     } finally {
         Module._load = original_load;
     }
-    return { app: mod.exports, byId, opened, document: global.document };
+    return { app: mod.exports, byId, opened, document: global.document, ipc: fake_ipc };
 }
 
 test('ctrl+n opens a window that restores what the first one shows', () => {
@@ -284,12 +298,17 @@ test('ctrl+n opens a window that restores what the first one shows', () => {
 
         assert.strictEqual(first.app.commands.execute('window.new'), true);
         assert.strictEqual(first.opened.length, 1);
-        const query = first.opened[0].query;
-        assert.strictEqual(query.profile, 'default');
-        assert.ok(query.state, 'the state travels in the URL');
+        const win = first.opened[0];
+        assert.strictEqual(win.query.profile, 'default');
+        assert.strictEqual(win.query.state, undefined, 'the state does not travel in the URL');
+        assert.strictEqual(win.sent.length, 0, 'nothing is sent before the page has loaded');
+        win.finish_load();
+        assert.strictEqual(win.sent.length, 1);
+        assert.strictEqual(win.sent[0].channel, 'viewer:session');
 
-        // the new window starts from that URL
-        const second = load_app('?state=' + encodeURIComponent(query.state));
+        // the new window receives it over IPC after loading
+        const second = load_app('');
+        second.ipc.deliver('viewer:session', win.sent[0].payload);
         assert.strictEqual(second.app.state.double_page, true);
         assert.strictEqual(second.app.state.invert_image_color, true);
         assert.strictEqual(second.app.state.sorting_method, 'SORTING_METHOD_BY_INT_GROUPS');
@@ -299,11 +318,134 @@ test('ctrl+n opens a window that restores what the first one shows', () => {
         assert.deepStrictEqual(shown(second), ['3.png', '2.png'], 'shows the same spread');
 
         // a garbage state is ignored, the window just starts empty
-        const broken = load_app('?state=%7Boops');
+        const broken = load_app('');
+        broken.ipc.deliver('viewer:session', '{oops');
         assert.strictEqual(broken.app.state.showing_image_absolute_path, null);
         assert.strictEqual(broken.byId.preview_view.children.length, 0);
     } finally {
         process.chdir(cwd);
         fs.rmSync(tmp, { recursive: true });
     }
+});
+
+// ---- continuous directory listing ----
+
+const { stream_directory } = require('../lib/dirstream');
+const { create_history } = require('../lib/history');
+const kb = require('../lib/keybindings');
+
+function fake_opendir(names, log = []) {
+    return async () => {
+        let i = 0;
+        return {
+            read: async () => (i < names.length ? (log.push(i), { name: names[i++] }) : null),
+            close: async () => { log.push('closed'); },
+        };
+    };
+}
+const tick = () => new Promise((r) => setImmediate(r));
+
+test('stream_directory hands over chunks while reading and everything at the end', async () => {
+    const names = Array.from({ length: 1250 }, (_, i) => `n${i}`);
+    const chunks = [];
+    let done = null;
+    stream_directory(fake_opendir(names), '/d', { on_chunk: (c) => chunks.push(c.length), on_done: (all) => { done = all; } }, { chunk_size: 500 });
+    while (done == null) { await tick(); }
+    assert.deepStrictEqual(chunks, [500, 500, 250]);
+    assert.strictEqual(done.length, 1250);
+});
+
+test('stream_directory: cancel stops handlers, errors are reported', async () => {
+    const names = Array.from({ length: 5000 }, (_, i) => `n${i}`);
+    const log = [];
+    let chunks = 0;
+    let completed = false;
+    const cancel = stream_directory(fake_opendir(names, log), '/d', { on_chunk: () => { chunks++; }, on_done: () => { completed = true; } }, { chunk_size: 100 });
+    await tick(); await tick();
+    cancel();
+    const seen = chunks;
+    for (let i = 0; i < 20; i++) { await tick(); }
+    assert.strictEqual(chunks, seen);
+    assert.strictEqual(completed, false);
+    assert.ok(log.includes('closed'), 'directory handle is closed');
+
+    let error = null;
+    stream_directory(async () => { throw new Error('EACCES'); }, '/d', { on_chunk() { }, on_done() { }, on_error: (e) => { error = e; } });
+    await tick();
+    assert.strictEqual(error.message, 'EACCES');
+});
+
+test('listing shows the first entries at once, keeps loading, and sorts when complete', () => {
+    let handlers;
+    let cancelled = false;
+    const { li } = make_listing(0, {
+        stream_children: (p, h) => { handlers = h; return () => { cancelled = true; }; },
+        sort_names: (p, names) => [...names].sort(),
+        list_children: undefined,
+    });
+    li.children[0].fire('click');
+    const container = li.querySelector('.child_container');
+    assert.ok(container.children[0].textContent.startsWith('Loading'), 'status row while loading');
+
+    handlers.on_chunk(['b', 'c', 'a']); // arrival order, unsorted
+    assert.deepStrictEqual(entry_names(container), ['b', 'c', 'a'], 'shown before sorting');
+
+    const many = Array.from({ length: 400 }, (_, i) => `z${String(i).padStart(3, '0')}`);
+    handlers.on_chunk(many);
+    assert.strictEqual(entry_names(container).length, PAGE_SIZE, 'still one window');
+    handlers.on_chunk(['q']); // window already full: only the status moves
+    assert.ok(container.children[0].textContent.includes('404'));
+
+    handlers.on_done(['b', 'c', 'a', ...many, 'q']);
+    assert.deepStrictEqual(entry_names(container).slice(0, 3), ['a', 'b', 'c'], 'sorted once complete');
+    assert.ok(!container.children.some((c) => c.classList.contains('listing_status')), 'status row gone');
+
+    // collapsing while loading cancels the read
+    const second = make_listing(0, { stream_children: (p, h) => { handlers = h; return () => { cancelled = true; }; }, sort_names: (p, n) => n, list_children: undefined });
+    second.li.children[0].fire('click');
+    second.li.children[0].fire('click');
+    assert.strictEqual(cancelled, true);
+});
+
+// ---- history and key sequences ----
+
+test('history goes back and forward, and a new jump drops the forward part', () => {
+    const h = create_history(3);
+    const e = (n) => ({ filepath: `/g/${n}.png`, parent: '/g', gallery_root: '/g' });
+    assert.strictEqual(h.back(), null);
+    h.record(e(1)); h.record(e(2)); h.record(e(2)); h.record(e(3));
+    assert.strictEqual(h.size(), 3, 'showing the same image again is not a new entry');
+    assert.strictEqual(h.back().filepath, '/g/2.png');
+    assert.strictEqual(h.back().filepath, '/g/1.png');
+    assert.strictEqual(h.back(), null);
+    assert.strictEqual(h.forward().filepath, '/g/2.png');
+    h.record(e(9));
+    assert.strictEqual(h.forward(), null);
+    assert.strictEqual(h.back().filepath, '/g/2.png');
+    h.record(e(4)); h.record(e(5)); h.record(e(6));
+    assert.ok(h.size() <= 3, 'limit respected');
+});
+
+test('default keys: shift+arrows change gallery, "shift+enter left/right" walk the history', () => {
+    const { keymap } = kb.build_keymap(kb.DEFAULT_KEYBINDINGS, []);
+    const state = {};
+    const m = kb.create_sequence_matcher(() => keymap, state);
+    assert.strictEqual(m.feed('shift+right').binding.command, 'nav.next_force');
+    assert.strictEqual(m.feed('shift+down').binding.command, 'nav.next_directory');
+    assert.strictEqual(m.feed('ctrl+right').binding, undefined, 'ctrl is no longer needed');
+    assert.strictEqual(m.feed('down').binding, undefined);
+
+    assert.strictEqual(m.feed('shift+enter').pending, true);
+    assert.strictEqual(m.feed('left').binding.command, 'nav.history_back');
+    assert.strictEqual(m.is_pending(), false);
+    m.feed('shift+enter');
+    assert.strictEqual(m.feed('right').binding.command, 'nav.history_forward');
+
+    // a chord that breaks a sequence is handled on its own
+    m.feed('shift+enter');
+    assert.strictEqual(m.feed('right').binding.command, 'nav.history_forward');
+    m.feed('shift+enter');
+    assert.strictEqual(m.feed('f').binding.command, 'view.fullscreen.toggle');
+    assert.strictEqual(kb.normalize_chord('Shift+Enter ArrowLeft'), 'shift+enter left');
+    assert.strictEqual(kb.normalize_chord('shift+bogus+enter left'), null);
 });
