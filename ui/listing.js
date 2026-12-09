@@ -36,6 +36,7 @@ function observe_visible(element, callback, root) {
  *   open_image({filepath, parent, gallery_root})
  *   stream_children?(path, {on_chunk, on_done, on_error}) -> cancel   continuous reading; when given, it
  *                                          replaces list_children and sort_names(path, names) sorts the result
+ *   is_hidden?(path) -> boolean            blacklisted entries are left out
  *   observe(element, callback)?            override how "more" rows are detected (tests)
  *   scroll_root?                           scrolling element, used to keep the view steady
  *   expanded?: Set<string>                 directories to (re)expand, updated as the user expands
@@ -132,7 +133,7 @@ function create_listing(services) {
             model.cancel = services.stream_children(entry.filepath, {
                 on_chunk: (names) => {
                     const was_filling = model.names.length < model.offset + page_size;
-                    model.names.push(...names);
+                    model.names.push(...visible_names(entry.filepath, names));
                     if (was_filling) {
                         render_window(model);
                     } else {
@@ -142,9 +143,18 @@ function create_listing(services) {
                 on_done: (names) => {
                     model.loading = false;
                     model.cancel = null;
-                    model.names = services.sort_names ? services.sort_names(entry.filepath, names) : names;
+                    const sorted = services.sort_names
+                        ? services.sort_names(entry.filepath, visible_names(entry.filepath, names))
+                        : visible_names(entry.filepath, names);
+                    const anchor = view_anchor(model);
+                    model.names = sorted;
                     model.offset = 0;
-                    render_window(model);
+                    if (anchor) {
+                        // keep the reader where they were: show the sorted window around the entry they were looking at
+                        const at = sorted.indexOf(anchor.name);
+                        model.offset = at < 0 ? 0 : Math.max(0, at - anchor.row_index);
+                    }
+                    rerender_keeping_view(model, anchor);
                 },
                 on_error: (error) => {
                     console.log('cannot list', entry.filepath, error);
@@ -158,7 +168,7 @@ function create_listing(services) {
             render_window(model);
         } else {
             try {
-                model.names = services.list_children(entry.filepath);
+                model.names = visible_names(entry.filepath, services.list_children(entry.filepath));
             } catch (error) {
                 console.log('cannot list', entry.filepath, error);
             }
@@ -229,6 +239,50 @@ function create_listing(services) {
         }
     }
 
+    function visible_names(dir, names) {
+        if (!services.is_hidden) { return names; }
+        return names.filter((name) => !services.is_hidden(services.join_path([dir, name])));
+    }
+
+    function entry_rows(model) {
+        return [...model.container.children].filter((el) => el.entry_path);
+    }
+
+    const top_of = (el) => (el && typeof (el.getBoundingClientRect) === 'function' ? el.getBoundingClientRect().top : null);
+
+    /**
+     * The entry the reader is looking at: the first row inside the scrolling viewport.
+     * Returns null at the top of the directory (nothing to hold on to).
+     */
+    function view_anchor(model) {
+        const rows = entry_rows(model);
+        if (rows.length === 0) { return null; }
+
+        const root = services.scroll_root;
+        let row_index = 0;
+        if (root && typeof (root.getBoundingClientRect) === 'function') {
+            const view_top = root.getBoundingClientRect().top;
+            const found = rows.findIndex((el) => top_of(el) >= view_top);
+            row_index = found < 0 ? 0 : found;
+        }
+        if (row_index === 0 && model.offset === 0) { return null; }
+
+        const el = rows[row_index];
+        return { el, path: el.entry_path, name: el.entry_path.split('/').pop(), row_index, top: top_of(el) };
+    }
+
+    /** Re-render, then scroll so the anchor entry stays at the same place on screen. */
+    function rerender_keeping_view(model, anchor) {
+        render_window(model);
+        const root = services.scroll_root;
+        if (root && anchor && anchor.top != null) {
+            const moved = entry_rows(model).find((el) => el.entry_path === anchor.path);
+            if (moved) {
+                root.scrollTop += top_of(moved) - anchor.top;
+            }
+        }
+    }
+
     /** Slide the window and keep the entry the reader is looking at where it was. */
     function shift_window(model, direction) {
         const total = model.names.length;
@@ -237,22 +291,13 @@ function create_listing(services) {
             return;
         }
 
-        const root = services.scroll_root;
-        const rows = [...model.container.children].filter((el) => el.entry_path);
+        const rows = entry_rows(model);
         // the entry next to the edge that triggered the shift stays in view
-        const anchor = direction === 'down' ? rows[rows.length - 1] : rows[0];
-        const anchor_path = anchor && anchor.entry_path;
-        const before_top = anchor && typeof (anchor.getBoundingClientRect) === 'function' ? anchor.getBoundingClientRect().top : null;
+        const el = direction === 'down' ? rows[rows.length - 1] : rows[0];
+        const anchor = el ? { path: el.entry_path, top: top_of(el) } : null;
 
         model.offset = next;
-        render_window(model);
-
-        if (root && anchor_path != null && before_top != null) {
-            const moved = [...model.container.children].find((el) => el.entry_path === anchor_path);
-            if (moved) {
-                root.scrollTop += moved.getBoundingClientRect().top - before_top;
-            }
-        }
+        rerender_keeping_view(model, anchor);
     }
 
     return { render_entries, expanded_paths: () => [...expanded] };

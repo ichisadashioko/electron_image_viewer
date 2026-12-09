@@ -55,45 +55,78 @@ function M.new(app, options)
         return { filename = e.name, is_dir = e.is_dir, mtime = e.mtime, ctime = e.ctime }
     end
 
+    --- Row context remembered from the last rows() call, to find where the reader is looking.
+    local last_rows = {}
+
+    --- The entry the reader is looking at (first node of this directory in view), for keeping the
+    --- view steady when the listing is re-ordered. nil at the top of the directory.
+    local function view_anchor(dir, d)
+        local first = math.max(1, math.floor((0 - PADDING + panel.scroll) / ROW_HEIGHT) + 1)
+        for i = first, #last_rows do
+            local row = last_rows[i]
+            if row.kind == 'node' and row.parent == dir then
+                local at = nil
+                for k, child in ipairs(d.children) do
+                    if child.filename == path.filename(row.path) then at = k break end
+                end
+                if at == nil then return nil end
+                if at - 1 == d.offset and d.offset == 0 then return nil end
+                return { filename = path.filename(row.path), path = row.path, row_in_window = at - 1 - d.offset,
+                         screen_y = PADDING + (i - 1) * ROW_HEIGHT - panel.scroll }
+            end
+        end
+        return nil
+    end
+
     --- Pull what the background read has produced so far. Entries show in arrival order while the
-    --- directory is still being read; once complete they are sorted (and the window restarts at the top).
-    local function poll(d)
-        if not d.loading then return end
-        local result = host.list_dir_poll(d.handle)
-        for _, e in ipairs(result.entries) do d.children[#d.children + 1] = info_of(e) end
-        if result.done or result.failed then
+    --- directory is still being read; once complete they are sorted, and the window moves to where
+    --- the reader was looking.
+    local function poll(dir, d)
+        if d.job == nil then return end
+        app.dirindex.poll(d.job)
+
+        local entries = d.job.entries
+        for i = d.consumed + 1, #entries do
+            local e = entries[i]
+            if not app.blacklist.has(path.join(dir, e.name)) then d.children[#d.children + 1] = info_of(e) end
+        end
+        d.consumed = #entries
+
+        if d.job.done then
             d.loading = false
-            d.handle = nil
-            if result.done then
-                -- by name first (what host.list_dir does), so methods with ties stay deterministic
-                table.sort(d.children, function(a, b) return a.filename < b.filename end)
-                d.children = sorting.sort(d.children, state.sorting_method)
-                d.offset = 0
+            d.job = nil
+            local anchor = view_anchor(dir, d)
+            -- by name first (what readdir gives), so methods with ties stay deterministic
+            table.sort(d.children, function(x, y) return x.filename < y.filename end)
+            d.children = sorting.sort(d.children, app.effective_method(dir))
+            d.offset = 0
+            if anchor then
+                for k, child in ipairs(d.children) do
+                    if child.filename == anchor.filename then
+                        d.offset = math.max(0, k - 1 - anchor.row_in_window)
+                        panel.pending_anchor = anchor
+                        break
+                    end
+                end
             end
         end
     end
 
-    --- Children of an expanded directory: read on a background thread (host.list_dir_start) so the
-    --- first entries show at once; the rest keeps loading and is sorted when complete.
+    --- Children of an expanded directory: read once by the shared directory index (background
+    --- thread), so the first entries show at once; the rest keeps loading and is sorted when complete.
     local function dir_state(dir)
         local d = panel.dirs[dir]
         if d == nil then
-            if host.list_dir_start then
-                d = { children = {}, offset = 0, loading = true, handle = host.list_dir_start(dir) }
-            else
-                local infos = {}
-                for _, e in ipairs(host.list_dir(dir) or {}) do infos[#infos + 1] = info_of(e) end
-                d = { children = sorting.sort(infos, state.sorting_method), offset = 0, loading = false }
-            end
+            d = { children = {}, consumed = 0, offset = 0, loading = true }
+            d.job = app.dirindex.request(dir)
             panel.dirs[dir] = d
         end
-        poll(d)
+        poll(dir, d)
         return d
     end
 
-    local function cancel_loading(d)
-        if d and d.loading and d.handle and host.list_dir_cancel then host.list_dir_cancel(d.handle) end
-    end
+    --- Collapsing / invalidating just drops our view of a read; the shared read finishes and is cached.
+    local function cancel_loading() end
 
     --- True while any expanded directory is still being read.
     function panel.is_loading()
@@ -120,7 +153,7 @@ function M.new(app, options)
             local info = d.children[i]
             local child = path.join(dir, info.filename)
             rows[#rows + 1] = {
-                kind = 'node', path = child, text = indent .. info.filename,
+                kind = 'node', path = child, text = indent .. info.filename, parent = dir,
                 is_dir = info.is_dir, root = location, expanded = panel.expanded[child],
             }
             if info.is_dir and panel.expanded[child] then
@@ -151,6 +184,17 @@ function M.new(app, options)
         for _, method in ipairs(app.sort_methods) do
             local on = method == state.sorting_method
             rows[#rows + 1] = { kind = 'sort', method = method, text = (on and '(*) ' or '( ) ') .. method:gsub('^SORTING_METHOD_', ''), on = on }
+        end
+        last_rows = rows
+        if panel.pending_anchor then
+            local anchor = panel.pending_anchor
+            panel.pending_anchor = nil
+            for i, r in ipairs(rows) do
+                if r.path == anchor.path then
+                    panel.scroll = math.max(0, PADDING + (i - 1) * ROW_HEIGHT - anchor.screen_y)
+                    break
+                end
+            end
         end
         return rows
     end
@@ -231,7 +275,12 @@ function M.new(app, options)
 
     --- Forget cached listings (the sorting method changed).
     function panel.invalidate()
-        for _, d in pairs(panel.dirs) do cancel_loading(d) end
+        panel.dirs = {}
+    end
+
+    --- The blacklist (or the files) changed: read the expanded directories again.
+    function panel.refresh()
+        app.dirindex.invalidate()
         panel.dirs = {}
     end
 
@@ -269,7 +318,6 @@ function M.new(app, options)
                     app.open_first_image_in(row.path, row.root)
                 elseif panel.expanded[row.path] then
                     panel.expanded[row.path] = nil
-                    cancel_loading(panel.dirs[row.path])
                     panel.dirs[row.path] = nil -- free the listing; it is read again on expand
                 else
                     panel.expanded[row.path] = true

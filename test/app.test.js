@@ -59,7 +59,7 @@ const file = path.join(root, 'index.js');
 const mod = new Module(file);
 mod.filename = file;
 mod.paths = Module._nodeModulePaths(root);
-mod._compile(fs.readFileSync(file, 'utf8') + '\n;module.exports = { state, commands, show_single_image, get keymap() { return keymap; }, GLOBAL_SORTING_METHOD_ARRAY };', file);
+mod._compile(fs.readFileSync(file, 'utf8') + '\n;module.exports = { state, commands, show_single_image, get keymap() { return keymap; }, GLOBAL_SORTING_METHOD_ARRAY, end_indicator, blacklist, blacklist_view, sort_memory, complete_end_hold };', file);
 const app = mod.exports;
 
 test.after(() => {
@@ -186,8 +186,159 @@ test('cached file listing is per directory and sorting method', () => {
     keydown('ArrowRight');
     assert.deepStrictEqual(shown(), ['2.png']);
 
-    app.show_single_image({ filepath: path.join(other, 'z.png').replace(/\\/g, '/'), parent: other, gallery_root: other });
+    app.show_single_image({ filepath: path.join(other, 'y.png').replace(/\\/g, '/'), parent: other, gallery_root: other });
     keydown('ArrowRight');
-    assert.strictEqual(shown()[0], 'y.png', 'does not reuse the gallery listing for another directory');
+    assert.strictEqual(shown()[0], 'z.png', 'does not reuse the gallery listing for another directory');
     app.state.cache_file_listing = false;
+});
+
+// ---- end of directory, edges, blacklist, remembered sorting ----
+
+const overlay = () => document.body.children.find((c) => c.classList.contains('end_indicator'));
+const show = (dir, name) => app.show_single_image({ filepath: path.join(dir, name).replace(/\\/g, '/'), parent: dir, gallery_root: dir });
+
+test('shift+home / shift+end jump to the first / last image', () => {
+    open_first();
+    assert.strictEqual(keydown('End', { shiftKey: true }).prevented, true);
+    assert.deepStrictEqual(shown(), ['5.png']);
+    keydown('Home', { shiftKey: true });
+    assert.deepStrictEqual(shown(), ['1.png']);
+    assert.strictEqual(keydown('Home', { shiftKey: true }).prevented, undefined, 'already there');
+});
+
+test('next at the end shows feedback instead of wrapping; holding completes the action', () => {
+    show(gallery, '5.png');
+    assert.strictEqual(keydown('ArrowRight').prevented, true);
+    assert.deepStrictEqual(shown(), ['5.png'], 'did not wrap');
+    assert.ok(byId.preview_view.classList.contains('end_bump'));
+    assert.ok(overlay().classList.contains('filling'));
+    assert.ok(app.end_indicator.is_holding());
+
+    keydown('ArrowRight', { repeat: true }); // key repeat while holding changes nothing
+    assert.ok(app.end_indicator.is_holding());
+    assert.deepStrictEqual(shown(), ['5.png']);
+
+    // the hold finished (config: wrap)
+    app.state.end_action = 'wrap';
+    app.complete_end_hold(false);
+    assert.deepStrictEqual(shown(), ['1.png'], 'wrapped back to the beginning');
+
+    // releasing early cancels
+    show(gallery, '5.png');
+    keydown('ArrowRight');
+    document.body.fire('keyup', {});
+    assert.strictEqual(app.end_indicator.is_holding(), false);
+
+    // at the beginning going back
+    show(gallery, '1.png');
+    keydown('ArrowLeft');
+    app.complete_end_hold(true);
+    assert.deepStrictEqual(shown(), ['5.png'], 'backward wraps to the last image');
+    app.end_indicator.clear();
+});
+
+test('end action "next directory" continues in the next directory', () => {
+    const second = path.join(tmp, 'gallery2');
+    fs.mkdirSync(second);
+    fs.writeFileSync(path.join(second, 'a.png'), 'x');
+    app.state.end_action = 'next_directory';
+    app.state.showing_image_gallery_root = tmp;
+    app.show_single_image({ filepath: path.join(gallery, '5.png').replace(/\\/g, '/'), parent: gallery, gallery_root: tmp });
+    keydown('ArrowRight');
+    app.complete_end_hold(false);
+    assert.deepStrictEqual(shown(), ['a.png'], 'went to the next directory');
+    app.state.end_action = 'wrap';
+    app.end_indicator.clear();
+});
+
+test('blacklisting an image hides it from navigation and shows the next one', () => {
+    show(gallery, '2.png');
+    assert.strictEqual(keydown('Delete', { shiftKey: true }).prevented, true);
+    assert.deepStrictEqual(shown(), ['3.png'], 'moved on to the next image');
+    assert.ok(app.blacklist.has(path.join(gallery, '2.png')));
+
+    show(gallery, '1.png');
+    keydown('ArrowRight');
+    assert.deepStrictEqual(shown(), ['3.png'], 'the blacklisted image is skipped');
+
+    // persisted
+    const saved = JSON.parse(fs.readFileSync(path.join(tmp, 'user_data', 'blacklist.json'), 'utf8'));
+    assert.deepStrictEqual(saved.map((e) => e.kind), ['image']);
+
+    // the last image: falls back to the previous one
+    show(gallery, '5.png');
+    keydown('Delete', { shiftKey: true });
+    assert.deepStrictEqual(shown(), ['4.png']);
+});
+
+test('blacklist manager lists entries and undoes them', () => {
+    assert.strictEqual(app.state.blacklist_manager_open, false);
+    assert.strictEqual(keydown('b').prevented, true);
+    assert.strictEqual(app.state.blacklist_manager_open, true);
+    const view = document.body.children.find((c) => c.classList.contains('blacklist_view'));
+    assert.ok(!view.classList.contains('hidden'));
+    const rows = view.querySelectorAll ? null : null;
+    const list = view.children[0].children[1];
+    assert.strictEqual(list.children.length, 2);
+
+    list.children[0].children[2].fire('click'); // undo the first row
+    assert.strictEqual(app.blacklist.list().length, 1);
+
+    assert.strictEqual(keydown('Escape').prevented, true, 'escape closes it while it is open');
+    assert.strictEqual(app.state.blacklist_manager_open, false);
+    assert.strictEqual(keydown('Escape').prevented, undefined, 'and does nothing otherwise');
+
+    show(gallery, '1.png');
+    keydown('ArrowRight');
+    assert.ok(shown()[0] === '2.png' || shown()[0] === '3.png', 'an undone image is visible again');
+    app.blacklist.list().forEach((e) => app.blacklist.remove(e.path));
+});
+
+test('blacklisting a directory skips it for directory navigation', () => {
+    const third = path.join(tmp, 'gallery3');
+    fs.mkdirSync(third);
+    fs.writeFileSync(path.join(third, 'c.png'), 'x');
+    app.state.showing_image_gallery_root = tmp;
+    app.show_single_image({ filepath: path.join(gallery, '1.png').replace(/\\/g, '/'), parent: gallery, gallery_root: tmp });
+
+    keydown('Enter', { shiftKey: true });
+    keydown('Delete');
+    assert.ok(app.blacklist.has(gallery), 'the current directory is blacklisted');
+    assert.ok(app.blacklist.has(path.join(gallery, '1.png')), 'and everything below it');
+    assert.notDeepStrictEqual(shown(), ['1.png'], 'moved out of the blacklisted directory');
+    app.blacklist.remove(gallery);
+});
+
+test('"always use this sorting method" is remembered per directory and persisted', () => {
+    const other = path.join(tmp, 'sorted');
+    fs.mkdirSync(other);
+    for (const n of ['2.png', '10.png', '1.png']) { fs.writeFileSync(path.join(other, n), 'x'); }
+
+    const by_number = 'SORTING_METHOD_BY_INT_GROUPS';
+    const by_name = 'SORTING_METHOD_IGNORE_EXTENSION_AND_SORT_BY_BASENAME';
+    app.state.sorting_method = by_number;
+    show(other, '1.png');
+    keydown('ArrowRight');
+    assert.deepStrictEqual(shown(), ['2.png'], 'numeric order');
+
+    keydown('O', { shiftKey: true }); // remember "by number" for this directory
+    assert.strictEqual(app.sort_memory.lookup(other), by_number);
+
+    app.state.sorting_method = by_name; // the global choice changes ...
+    show(other, '1.png');
+    keydown('ArrowRight');
+    assert.deepStrictEqual(shown(), ['2.png'], '... but this directory keeps its own');
+
+    show(gallery, '3.png'); // other directories follow the global choice
+    assert.strictEqual(app.sort_memory.lookup(gallery), null);
+
+    const saved = JSON.parse(fs.readFileSync(path.join(tmp, 'user_data', 'sort_memory.json'), 'utf8'));
+    assert.strictEqual(Object.values(saved)[0], by_number);
+
+    app.state.sorting_method = by_number;
+    show(other, '1.png');
+    keydown('O', { shiftKey: true }); // toggles off again (same method)
+    assert.strictEqual(app.sort_memory.lookup(other), null);
+    app.state.sorting_method = by_number;
+    app.end_indicator.clear();
 });

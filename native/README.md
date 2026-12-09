@@ -65,6 +65,14 @@ path, `o` next sort method, `F5` reload scripts, `q` quit. Mouse: left/right cli
   The first entries show immediately in arrival order with a "loading..." row; sorting happens only once
   the whole directory has been read.
 
+## End of directory, edges, blacklist, sorting memory
+
+Same behaviour as the Electron app: `shift+home/end`, hold-to-continue feedback at the end (`e` toggles wrap /
+next directory, `state.end_action`; needs the host's key-release event `on_key_up`), `shift+delete` /
+`shift+enter delete` blacklist (`<config>/blacklist.json`, manager screen on `b`), `shift+o` / `shift+enter o`
+remember the sorting method (`<config>/sort_memory.json`). Every directory read goes through
+`lua/lib/dirindex.lua` (background thread, shared, cached by mtime).
+
 ## Known limits
 
 * Text uses a built-in 8x8 ASCII font; other characters show as `?`.

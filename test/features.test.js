@@ -449,3 +449,142 @@ test('default keys: shift+arrows change gallery, "shift+enter left/right" walk t
     assert.strictEqual(kb.normalize_chord('Shift+Enter ArrowLeft'), 'shift+enter left');
     assert.strictEqual(kb.normalize_chord('shift+bogus+enter left'), null);
 });
+
+// ---- dirindex, blacklist, sort memory, anchor after sorting ----
+
+const { create_dirindex } = require('../lib/dirindex');
+const { create_blacklist } = require('../lib/blacklist');
+const { create_sort_memory } = require('../lib/sort_memory');
+const { create_end_indicator } = require('../ui/end_indicator');
+
+test('dirindex: quick for small directories, shared stream for big ones, cache until mtime changes', async () => {
+    const names = Array.from({ length: 30 }, (_, i) => `n${29 - i}`);
+    let mtime = 1;
+    let opens = 0;
+    const io = {
+        opendir: async (dir) => { opens++; return fake_opendir(names)(); },
+        opendir_sync: () => { let i = 0; return { readSync: () => (i < names.length ? { name: names[i++] } : null), closeSync() { } }; },
+        readdir_sync: () => names.slice(),
+        mtime_of: () => mtime,
+    };
+
+    const small = create_dirindex(io, { quick_limit: 100 });
+    assert.strictEqual(small.quick('/d').length, 30, 'small directory read at once');
+    assert.strictEqual(small.quick('/d')[0], 'n0', 'kept in name order');
+    mtime = 2;
+    assert.strictEqual(small.is_complete('/d'), false, 'changed directory is read again');
+
+    const big = create_dirindex(io, { quick_limit: 10, chunk_size: 10 });
+    assert.strictEqual(big.quick('/d'), null, 'too big to read at once');
+    const seen = [];
+    let done_a = null;
+    let done_b = null;
+    big.request('/d', { on_chunk: (c) => seen.push(c.length), on_done: (all) => { done_a = all; } });
+    big.request('/d', { on_chunk() { }, on_done: (all) => { done_b = all; } }); // a second reader joins the same read
+    while (done_a == null || done_b == null) { await tick(); }
+    assert.strictEqual(opens, 1, 'one read serves both');
+    assert.deepStrictEqual(seen, [10, 10, 10]);
+    assert.strictEqual(done_a[0], 'n0');
+    assert.ok(big.is_complete('/d'));
+
+    let late = null;
+    big.request('/d', { on_chunk() { }, on_done: (all) => { late = all; } });
+    assert.strictEqual(late.length, 30, 'cached: answered at once');
+    assert.strictEqual(opens, 1);
+});
+
+test('blacklist: entries hide their descendants, persist, and can be undone', () => {
+    let saved = null;
+    const store = { load: () => saved || [], save: (v) => { saved = JSON.parse(JSON.stringify(v)); } };
+    const b = create_blacklist(store);
+    assert.strictEqual(b.has('/a/b.png'), false);
+    b.add('/a/b.png', 'image');
+    b.add('/x/dir/', 'directory');
+    assert.strictEqual(b.has('/a/b.png'), true);
+    assert.strictEqual(b.has('/a/c.png'), false);
+    assert.strictEqual(b.has('/x/dir/deep/er/1.png'), true);
+    assert.strictEqual(b.has('/x/dir2/1.png'), false, 'prefix of a name is not an ancestor');
+    assert.strictEqual(b.add('/a/b.png', 'image'), false);
+
+    const again = create_blacklist(store); // a new session sees the same entries
+    assert.strictEqual(again.list().length, 2);
+    assert.strictEqual(again.remove('/x/dir'), true);
+    assert.strictEqual(again.has('/x/dir/1.png'), false);
+    assert.strictEqual(create_blacklist({ load: () => { throw new Error('corrupt'); }, save() { } }).list().length, 0);
+});
+
+test('sort memory: nearest remembered ancestor wins', () => {
+    let saved = {};
+    const m = create_sort_memory({ load: () => saved, save: (v) => { saved = { ...v }; } });
+    assert.strictEqual(m.lookup('/g/a'), null);
+    m.set('/g', 'M1');
+    m.set('/g/special', 'M2');
+    assert.strictEqual(m.lookup('/g/a/b'), 'M1');
+    assert.strictEqual(m.lookup('/g/special/x'), 'M2');
+    assert.strictEqual(m.owner('/g/a/b'), '/g');
+    assert.strictEqual(m.forget('/g/special'), true);
+    assert.strictEqual(m.lookup('/g/special/x'), 'M1');
+    assert.strictEqual(m.lookup('/other'), null);
+});
+
+test('end indicator: a hold completes after the duration, a release cancels it', () => {
+    const timers = [];
+    let id = 0;
+    const fake = {
+        setTimeout: (fn, ms) => { timers.push({ id: ++id, fn, ms }); return id; },
+        clearTimeout: (i) => { const k = timers.findIndex((t) => t.id === i); if (k >= 0) { timers.splice(k, 1); } },
+    };
+    const parent = new FakeEl('div');
+    const preview = new FakeEl('div');
+    const completed = [];
+    const ind = create_end_indicator({ parent, preview, on_complete: (b) => completed.push(b), describe_action: () => 'wrap', timers: fake });
+
+    ind.reached(false);
+    assert.ok(preview.classList.contains('end_bump'));
+    assert.ok(ind.is_holding());
+    ind.reached(false); // key repeat: nothing restarts
+    const hold = timers.find((t) => t.ms === 2000);
+    assert.ok(hold, 'a 2 second hold timer');
+    timers.splice(timers.indexOf(hold), 1);
+    hold.fn();
+    assert.deepStrictEqual(completed, [false]);
+    assert.strictEqual(ind.is_holding(), false);
+
+    ind.reached(true);
+    ind.release();
+    assert.strictEqual(timers.some((t) => t.ms === 2000), false, 'released: the hold timer is gone');
+    assert.deepStrictEqual(completed, [false]);
+});
+
+test('after sorting the listing continues from where the reader was', () => {
+    let handlers;
+    const observers = [];
+    const { li } = make_listing(0, {
+        stream_children: (p, h) => { handlers = h; return () => { }; },
+        sort_names: (p, names) => [...names].sort(),
+        observe: (el, cb) => observers.push({ el, cb }),
+        list_children: undefined,
+    });
+    li.children[0].fire('click');
+    const container = li.querySelector('.child_container');
+
+    const arrival = Array.from({ length: 600 }, (_, i) => `f${String((i * 7) % 600).padStart(3, '0')}`);
+    handlers.on_chunk(arrival);
+    // the reader scrolls down one step while the directory is still loading (arrival order)
+    observers.filter((o) => container.children.includes(o.el)).pop().cb();
+    const reading = entry_names(container)[0];
+    assert.strictEqual(reading, arrival[100]);
+
+    handlers.on_done(arrival);
+    const sorted = [...arrival].sort();
+    const names = entry_names(container);
+    assert.strictEqual(names[0], reading, 'the entry the reader was at is still first in view');
+    assert.deepStrictEqual(names, sorted.slice(sorted.indexOf(reading), sorted.indexOf(reading) + PAGE_SIZE).slice(0, names.length), 'and the rest follows in sorted order');
+
+    // not scrolled yet: simply start at the top of the sorted listing
+    const fresh = make_listing(0, { stream_children: (p, h) => { handlers = h; return () => { }; }, sort_names: (p, n) => [...n].sort(), list_children: undefined });
+    fresh.li.children[0].fire('click');
+    handlers.on_chunk(arrival);
+    handlers.on_done(arrival);
+    assert.strictEqual(entry_names(fresh.li.querySelector('.child_container'))[0], sorted[0]);
+});

@@ -1,0 +1,109 @@
+-- One place that reads directories. The side panel and image navigation share its results, so a
+-- directory is read once (on a background thread, in chunks) and reused until its mtime changes.
+local M = {}
+
+local QUICK_SECONDS = 0.003
+
+local function by_name(a, b) return a.name < b.name end
+
+--- @param host table  list_dir_start / list_dir_poll / stat
+function M.new(host)
+    local index = { cache = {}, jobs = {} }
+
+    local function mtime_of(dir)
+        local info = host.stat(dir)
+        return info and info.mtime or nil
+    end
+
+    local function fresh(dir)
+        local hit = index.cache[dir]
+        if hit == nil then return nil end
+        if mtime_of(dir) ~= hit.mtime then
+            index.cache[dir] = nil
+            return nil
+        end
+        return hit.entries
+    end
+
+    local function finish(job)
+        table.sort(job.entries, by_name) -- name order: like readdir, and ties in sorting stay deterministic
+        job.done = true
+        index.jobs[job.dir] = nil
+        if not job.failed then index.cache[job.dir] = { entries = job.entries, mtime = job.mtime } end
+        for _, fn in ipairs(job.on_done) do fn(job) end
+    end
+
+    --- Pull what the background read has produced so far.
+    function index.poll(job)
+        if job.done then return job end
+        local result = host.list_dir_poll(job.handle)
+        for _, e in ipairs(result.entries) do job.entries[#job.entries + 1] = e end
+        if result.failed then job.failed = true end
+        if result.done or result.failed then finish(job) end
+        return job
+    end
+
+    local function start(dir)
+        local job = index.jobs[dir]
+        if job then return job end
+        job = { dir = dir, entries = {}, done = false, failed = false, mtime = mtime_of(dir), on_done = {} }
+        job.handle = host.list_dir_start(dir)
+        index.jobs[dir] = job
+        return job
+    end
+
+    --- A read job for `dir`: already finished when the listing is cached, else running (shared).
+    --- Poll it with index.poll(job); `job.entries` are in arrival order until `job.done`.
+    function index.request(dir, on_done)
+        local cached = fresh(dir)
+        if cached then
+            return { dir = dir, entries = cached, done = true, failed = false, on_done = {} }
+        end
+        local job = start(dir)
+        if on_done then job.on_done[#job.on_done + 1] = on_done end
+        return job
+    end
+
+    --- The complete entries when they are known or small enough to read at once, else nil.
+    function index.quick(dir)
+        local cached = fresh(dir)
+        if cached then return cached end
+        local job = start(dir)
+        local deadline = os.clock() + QUICK_SECONDS
+        repeat
+            index.poll(job)
+        until job.done or os.clock() >= deadline
+        if job.done and not job.failed then return job.entries end
+        return nil
+    end
+
+    --- Complete entries, waiting for the read when it has to be (callers that cannot continue later).
+    --- A directory that cannot be read gives an empty list.
+    function index.read_sync(dir)
+        local cached = fresh(dir)
+        if cached then return cached end
+        local job = start(dir)
+        while not job.done do index.poll(job) end
+        return job.entries
+    end
+
+    function index.is_complete(dir) return fresh(dir) ~= nil end
+
+    --- True while any read is in progress.
+    function index.busy() return next(index.jobs) ~= nil end
+
+    --- Advance every running read (call regularly while busy).
+    function index.poll_all()
+        local running = {}
+        for _, job in pairs(index.jobs) do running[#running + 1] = job end
+        for _, job in ipairs(running) do index.poll(job) end
+    end
+
+    function index.invalidate(dir)
+        if dir then index.cache[dir] = nil else index.cache = {} end
+    end
+
+    return index
+end
+
+return M

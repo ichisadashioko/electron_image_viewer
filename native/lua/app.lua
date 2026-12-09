@@ -10,6 +10,11 @@ local commands_lib = require('lib.commands')
 local gallery_lib = require('lib.gallery')
 local Panel = require('ui.panel')
 local Prompt = require('ui.prompt')
+local dirindex_lib = require('lib.dirindex')
+local blacklist_lib = require('lib.blacklist')
+local sort_memory_lib = require('lib.sort_memory')
+local EndIndicator = require('ui.end_indicator')
+local BlacklistView = require('ui.blacklist_view')
 
 local M = {}
 
@@ -38,6 +43,9 @@ function M.create(host, opts)
         sorting_method = profile.default_sorting_method,
         skip_count = nil,
         prefetch_count = 3,
+        loop_images_in_current_directory = false, -- wrap around at the end at once (else: hold to wrap)
+        end_action = 'wrap', -- holding next at the end: 'wrap' to the first image, or 'next_directory'
+        blacklist_manager_open = false,
         cursor_hide_delay = 2, -- seconds the mouse may rest on the image before its cursor hides (0: never)
         last_backward = false,
         listing_cache = nil,
@@ -80,19 +88,54 @@ function M.create(host, opts)
         end
     end
 
+    -- ---- persistent data ----
+
+    local function json_store(name, fallback)
+        local filename = config_dir .. '/' .. name
+        return {
+            load = function()
+                local file = io.open(filename, 'r')
+                if file == nil then return fallback end
+                local text = file:read('a')
+                file:close()
+                local ok, value = pcall(host.json_decode, text)
+                return ok and value or fallback
+            end,
+            save = function(value)
+                host.mkdir(config_dir)
+                local file = io.open(filename, 'w')
+                if file then file:write(host.json_encode(value)) file:close() end
+            end,
+        }
+    end
+
+    local dirindex = dirindex_lib.new(host)
+    local blacklist = blacklist_lib.new(json_store('blacklist.json', {}), function() return math.floor(host.now()) end)
+    local sort_memory = sort_memory_lib.new(json_store('sort_memory.json', {}))
+    app.dirindex, app.blacklist, app.sort_memory = dirindex, blacklist, sort_memory
+
+    --- The sorting method used inside `dir`: a remembered one, else the global choice.
+    local function effective_method(dir)
+        return (dir and sort_memory.lookup(dir)) or state.sorting_method
+    end
+    app.effective_method = effective_method
+
     -- ---- directory listings ----
 
     --- Entries of a directory that matter for navigation: sub directories and images, sorted.
     local function list_entries(dir)
         local infos = {}
-        for _, e in ipairs(host.list_dir(dir) or {}) do
+        for _, e in ipairs(dirindex.read_sync(dir)) do
             if e.is_dir or path.is_image(e.name) then
-                infos[#infos + 1] = { filename = e.name, filepath = path.join(dir, e.name), is_dir = e.is_dir, mtime = e.mtime, ctime = e.ctime }
+                local full = path.join(dir, e.name)
+                if not blacklist.has(full) then
+                    infos[#infos + 1] = { filename = e.name, filepath = full, is_dir = e.is_dir, mtime = e.mtime, ctime = e.ctime }
+                end
             end
         end
 
         local out = {}
-        for i, info in ipairs(sorting.sort(infos, state.sorting_method)) do
+        for i, info in ipairs(sorting.sort(infos, effective_method(dir))) do
             out[i] = { name = info.filename, path = info.filepath, is_dir = info.is_dir }
         end
         return out
@@ -104,7 +147,7 @@ function M.create(host, opts)
     --- while the directory and sorting method stay the same.
     local function get_sorted_images(dir)
         local cache = state.listing_cache
-        if state.cache_file_listing and cache and cache.dir == dir and cache.method == state.sorting_method then
+        if state.cache_file_listing and cache and cache.dir == dir and cache.method == effective_method(dir) then
             return cache.images
         end
 
@@ -112,7 +155,7 @@ function M.create(host, opts)
         for _, entry in ipairs(list_entries(dir)) do
             if not entry.is_dir then images[#images + 1] = entry end
         end
-        state.listing_cache = state.cache_file_listing and { dir = dir, method = state.sorting_method, images = images } or nil
+        state.listing_cache = state.cache_file_listing and { dir = dir, method = effective_method(dir), images = images } or nil
         return images
     end
 
@@ -146,7 +189,8 @@ function M.create(host, opts)
 
     --- Show the page the reader is on. In double page mode the following image of the same
     --- directory is shown next to it.
-    local function show(file_path, root, options)
+    local show
+    function show(file_path, root, options)
         file_path = path.normalize(file_path)
         local dir = path.parent(file_path)
         if dir == nil then return false end
@@ -155,7 +199,16 @@ function M.create(host, opts)
         state.showing_parent = dir
         state.gallery_root = root or state.gallery_root or dir
 
-        local images = get_sorted_images(dir)
+        -- a big directory: show the image now and read the directory in the background
+        local images = {}
+        if dirindex.quick(dir) then
+            images = get_sorted_images(dir)
+        else
+            dirindex.request(dir, function()
+                if state.showing_path == file_path then show(file_path, nil, { record = false }) end
+            end)
+            host.request_redraw_after(0.05)
+        end
         local idx = index_of(images, path.filename(file_path))
 
         local pages = { file_path }
@@ -188,15 +241,19 @@ function M.create(host, opts)
         local images = get_sorted_images(state.showing_parent)
         if #images == 0 then return false end
 
+        state.nav_hit_end = false
+        local wrap = options.wrap
+        if wrap == nil then wrap = state.loop_images_in_current_directory end
         local current = index_of(images, path.filename(state.showing_path))
         local target = navigation.target_index({
             current = current, length = #images, backward = backward,
-            steps = options.steps or page_step(), wrap = options.wrap,
+            steps = options.steps or page_step(), wrap = wrap,
         })
 
         local next = images[target]
         if next == nil or next.path == state.showing_path then
-            return false -- a single image, or already at the end when not wrapping
+            state.nav_hit_end = true -- the caller shows the end-of-directory feedback
+            return false
         end
 
         state.last_backward = backward
@@ -271,6 +328,31 @@ function M.create(host, opts)
 
     function app.get_keymap() return keymap end
 
+    -- ---- end of directory feedback + blacklist manager ----
+
+    local holdable = false -- the current input is a key (it can be held), not the mouse
+    local function describe_end_action(backward)
+        if state.end_action == 'next_directory' then
+            return backward and 'go to the previous directory' or 'go to the next directory'
+        end
+        return backward and 'go to the last image' or 'go back to the first image'
+    end
+
+    local end_indicator
+    end_indicator = EndIndicator.new({
+        host = host,
+        describe = describe_end_action,
+        on_complete = function(backward)
+            if state.end_action == 'next_directory' then
+                app.commands.execute(backward and 'nav.previous_directory' or 'nav.next_directory')
+            else
+                app.commands.execute(backward and 'nav.last' or 'nav.first') -- wrap around
+            end
+        end,
+    })
+    app.end_indicator = end_indicator
+
+    local blacklist_view
     -- ---- commands ----
 
     local panel = Panel.new(app)
@@ -333,11 +415,102 @@ function M.create(host, opts)
     register('app.reload', { title = 'Reload the Lua scripts', run = function() host.request_reload(app.snapshot()) return true end })
     register('popup.toggle', { title = 'Show/hide the side panel', run = function() panel.toggle() return true end })
 
-    register('nav.next', { title = 'Next image', locked = true, run = function()
-        return next_image(false) or (state.use_next_image2_fallback and next_image_crossing(false))
+    --- next/previous image; at the end of the directory this shows the hold-to-continue feedback
+    local function step(backward)
+        local moved = next_image(backward) or (state.use_next_image2_fallback and next_image_crossing(backward))
+        if moved then
+            end_indicator.clear()
+            return moved
+        end
+        if state.nav_hit_end then
+            end_indicator.reached(backward, holdable)
+            return true
+        end
+        return moved
+    end
+    register('nav.next', { title = 'Next image', locked = true, run = function() return step(false) end })
+    register('nav.previous', { title = 'Previous image', locked = true, run = function() return step(true) end })
+
+    --- First / last image of the directory that is showing.
+    local function show_edge(last)
+        if state.showing_path == nil then return false end
+        local images = get_sorted_images(state.showing_parent)
+        local target = images[last and #images or 1]
+        if target == nil or target.path == state.showing_path then return false end
+        end_indicator.clear()
+        return show(target.path)
+    end
+    register('nav.first', { title = 'First image of the directory', locked = true, run = function() return show_edge(false) end })
+    register('nav.last', { title = 'Last image of the directory', locked = true, run = function() return show_edge(true) end })
+    register('nav.end_action.toggle', { title = 'At the end: hold to wrap to the beginning / go to the next directory', run = function()
+        state.end_action = state.end_action == 'wrap' and 'next_directory' or 'wrap'
+        end_indicator.message('At the end: ' .. describe_end_action(false))
+        return true
     end })
-    register('nav.previous', { title = 'Previous image', locked = true, run = function()
-        return next_image(true) or (state.use_next_image2_fallback and next_image_crossing(true))
+
+    -- ---- blacklist ----
+
+    local function after_blacklist()
+        state.listing_cache = nil
+        panel.refresh()
+    end
+
+    local function show_or_clear(target)
+        if target then return show(target, nil) end
+        state.showing_path, state.showing_parent = nil, nil
+        host.show({})
+        host.set_title('')
+        return true
+    end
+
+    register('image.blacklist', { title = 'Blacklist the current image', locked = true, run = function()
+        if state.showing_path == nil then return false end
+        local dir, current = state.showing_parent, state.showing_path
+        local before = get_sorted_images(dir)
+        local idx = index_of(before, path.filename(current)) or 1
+
+        blacklist.add(current, 'image')
+        after_blacklist()
+
+        local images = get_sorted_images(dir)
+        local neighbour = images[math.min(idx, #images)]
+        if neighbour then return show_or_clear(neighbour.path) end
+        return next_directory(false) or show_or_clear(nil)
+    end })
+
+    register('directory.blacklist', { title = 'Blacklist the current directory', locked = true, run = function()
+        if state.showing_path == nil then return false end
+        -- move out first: the neighbour search needs the current directory to still be listed
+        local dir = state.showing_parent
+        local moved = next_directory(false)
+        blacklist.add(dir, 'directory')
+        after_blacklist()
+        return moved or show_or_clear(nil)
+    end })
+
+    blacklist_view = BlacklistView.new({ blacklist = blacklist, on_restore = after_blacklist })
+    local function sync_manager_flag() state.blacklist_manager_open = blacklist_view.open end
+    register('blacklist.manager.toggle', { title = 'Show/hide the blacklist manager', run = function() blacklist_view.toggle() sync_manager_flag() return true end })
+    register('blacklist.manager.close', { title = 'Close the blacklist manager', run = function() blacklist_view.close() sync_manager_flag() return true end })
+
+    -- ---- remembered sorting ----
+
+    --- Remember (or forget, when already remembered) the current sorting method for a directory or the gallery.
+    register('sort.remember', { title = 'Always use the current sorting method for this directory/gallery (toggle)', run = function(scope)
+        if state.showing_path == nil then return false end
+        local dir = scope == 'gallery' and (state.gallery_root or state.showing_parent) or state.showing_parent
+        local method = state.sorting_method
+        if sort_memory.owner(dir) == dir and sort_memory.lookup(dir) == method then
+            sort_memory.forget(dir)
+            end_indicator.message('Sorting no longer remembered for ' .. dir)
+        else
+            sort_memory.set(dir, method)
+            end_indicator.message('Always using ' .. method:gsub('^SORTING_METHOD_', '') .. ' for ' .. dir)
+        end
+        state.listing_cache = nil
+        panel.invalidate()
+        rerender()
+        return true
     end })
     register('nav.next_force', { title = 'Next image, crossing directories', locked = true, run = function() return next_image_crossing(false) end })
     register('nav.previous_force', { title = 'Previous image, crossing directories', locked = true, run = function() return next_image_crossing(true) end })
@@ -402,10 +575,23 @@ function M.create(host, opts)
 
         local chord = keybindings.event_to_chord(ev)
         if chord == nil then return end -- a lone modifier does not break a pending sequence
+
+        if blacklist_view.open and (chord == 'escape' or chord == 'b') then
+            app.commands.execute('blacklist.manager.close')
+            return
+        end
+
         local binding = sequences.feed(chord)
         if binding then
+            holdable = true
             app.commands.execute(binding.command, table.unpack(binding.args))
+            holdable = false
         end
+    end
+
+    --- A key was released: a hold at the end of the directory is cancelled.
+    function app.on_key_up()
+        end_indicator.release()
     end
 
     function app.on_text(text)
@@ -416,6 +602,13 @@ function M.create(host, opts)
     function app.on_mouse(ev)
         touch_cursor()
         local width, height = host.window_size()
+        if blacklist_view.open then
+            if ev.button == 'left' then
+                blacklist_view.on_click(ev.x, ev.y, width, height)
+                sync_manager_flag()
+            end
+            return
+        end
         if panel.contains(ev.x, ev.y, width, height) then
             if ev.button == 'left' then panel.on_click(ev) end
             return
@@ -440,6 +633,10 @@ function M.create(host, opts)
 
     --- Called when a timer set with host.request_redraw_after fires.
     function app.on_tick(now)
+        dirindex.poll_all()
+        if dirindex.busy() then host.request_redraw_after(0.05) end
+        end_indicator.tick(now)
+
         local delay = state.cursor_hide_delay
         if delay <= 0 or cursor.hidden or cursor.last_move == nil then return end
 
@@ -459,7 +656,9 @@ function M.create(host, opts)
     function app.on_wheel(dy, x, y)
         touch_cursor()
         local width, height = host.window_size()
-        if panel.contains(x, y, width, height) then
+        if blacklist_view.open then
+            blacklist_view.on_wheel(dy, height)
+        elseif panel.contains(x, y, width, height) then
             panel.on_wheel(dy, width, height)
         else
             app.commands.execute(dy > 0 and 'nav.next' or 'nav.previous')
@@ -471,7 +670,11 @@ function M.create(host, opts)
     end
 
     function app.on_draw(g)
+        dirindex.poll_all()
+        if dirindex.busy() then host.request_redraw_after(0.05) end
         panel.draw(g)
+        end_indicator.draw(g)
+        blacklist_view.draw(g)
 
         if prompt then
             prompt.draw(g)

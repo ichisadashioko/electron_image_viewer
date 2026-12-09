@@ -13,7 +13,11 @@ const { open_viewer_window, SESSION_CHANNEL } = require('./lib/window');
 const { build_snapshot, parse_snapshot, apply_snapshot } = require('./lib/session');
 const { create_cursor_autohider } = require('./ui/cursor');
 const { create_history } = require('./lib/history');
-const { stream_directory } = require('./lib/dirstream');
+const { create_dirindex } = require('./lib/dirindex');
+const { create_blacklist } = require('./lib/blacklist');
+const { create_sort_memory } = require('./lib/sort_memory');
+const { create_end_indicator } = require('./ui/end_indicator');
+const { create_blacklist_view } = require('./ui/blacklist_view');
 
 const view_history = create_history();
 const { get_profile } = require('./lib/profiles');
@@ -62,6 +66,9 @@ var state = {
     double_page_file_info1: null,
     double_page_file_info2: null,
 
+    end_action: 'wrap', // holding next at the end: 'wrap' to the first image, or 'next_directory'
+    blacklist_manager_open: false,
+    nav_hit_end: false,
     cursor_hide_delay_ms: 2000, // hide the mouse cursor after it rested this long on the image (0: never)
 
     sorting_method: profile.default_sorting_method,
@@ -70,8 +77,44 @@ var state = {
     current_file_listing_cache: null,
 };
 
-function sort_file_info_array_with_state(file_info_array) {
-    return sort_file_info_array(file_info_array, state.sorting_method);
+// ---- persistent per-user data (user_data/*.json) ----
+
+function json_store(filename, fallback) {
+    const filepath = to_platform_path('user_data/' + filename);
+    return {
+        load() {
+            try { return JSON.parse(fs.readFileSync(filepath, 'utf8')); } catch (error) { return fallback; }
+        },
+        save(value) {
+            fs.mkdirSync(path.dirname(filepath), { recursive: true });
+            fs.writeFileSync(filepath, JSON.stringify(value, null, 2));
+        },
+    };
+}
+
+const blacklist = create_blacklist(json_store('blacklist.json', []));
+const sort_memory = create_sort_memory(json_store('sort_memory.json', {}));
+
+// every directory is read through here: the side panel and image navigation share the results
+const dirindex = create_dirindex({
+    opendir: (dir) => fs.promises.opendir(to_platform_path(dir)),
+    opendir_sync: (dir) => fs.opendirSync(to_platform_path(dir)),
+    readdir_sync: (dir) => fs.readdirSync(to_platform_path(dir)),
+    mtime_of: (dir) => fs.statSync(to_platform_path(dir)).mtimeMs,
+});
+
+/** Children of a directory (complete, blacklisted ones left out). Blocks only when not read yet. */
+function list_names(dir) {
+    return dirindex.read_sync(dir).filter((name) => !blacklist.has(dir + '/' + name));
+}
+
+/** The sorting method used inside `directory`: a remembered one, else the global choice. */
+function effective_sorting_method(directory) {
+    return (directory != null && sort_memory.lookup(directory)) || state.sorting_method;
+}
+
+function sort_file_info_array_with_state(file_info_array, directory) {
+    return sort_file_info_array(file_info_array, effective_sorting_method(directory));
 }
 
 var GLOBAL_LISTING_LOCATION_ARRAY = [];
@@ -219,7 +262,21 @@ function show_single_image(file_info, { record = true } = {}) {
         view_history.record(file_info);
     }
 
-    if (!state.double_page) {
+    const directory = os_path_split(to_internal_path(file_info['filepath'])).parent;
+    const ready = directory != null && dirindex.quick(directory) != null;
+    if (!ready && directory != null) {
+        // a big directory: show the image now, read the directory in the background
+        dirindex.request(directory, {
+            on_chunk() { },
+            on_done() {
+                if (state.double_page && state.showing_image_absolute_path === to_internal_path(file_info['filepath'])) {
+                    rerender_current_page();
+                }
+            },
+        });
+    }
+
+    if (!state.double_page || !ready) {
         return viewer.show_image(file_info);
     }
 
@@ -271,19 +328,19 @@ function rerender_current_page() {
 function get_sorted_images(directory) {
     const cache = state.current_file_listing_cache;
     if (state.cache_file_listing && cache != null
-        && cache.directory === directory && cache.sorting_method === state.sorting_method) {
+        && cache.directory === directory && cache.sorting_method === effective_sorting_method(directory)) {
         return cache.images;
     }
 
-    const images = sort_file_info_array_with_state(listing_valid_image_files(directory));
+    const images = sort_file_info_array_with_state(listing_valid_image_files(directory), directory);
     state.current_file_listing_cache = state.cache_file_listing
-        ? { directory, sorting_method: state.sorting_method, images }
+        ? { directory, sorting_method: effective_sorting_method(directory), images }
         : null;
     return images;
 }
 
 function listing_valid_image_files(inpath) {
-    let child_filename_array = fs.readdirSync(to_platform_path(inpath));
+    let child_filename_array = list_names(inpath);
     let valid_image_filepath_info_array = [];
     for (let i = 0; i < child_filename_array.length; i++) {
         let child_filename = child_filename_array[i];
@@ -323,7 +380,7 @@ function show_directory_first_image(file_info) {
     }
 
     // valid_image_filepath_info_array = sort_filename_array_method0(valid_image_filepath_info_array);
-    valid_image_filepath_info_array = sort_file_info_array_with_state(valid_image_filepath_info_array);
+    valid_image_filepath_info_array = sort_file_info_array_with_state(valid_image_filepath_info_array, filepath);
     let first_image_filepath_info = valid_image_filepath_info_array[0];
     return show_single_image({
         'filepath': first_image_filepath_info['filepath'],
@@ -486,7 +543,7 @@ function next_image_in_top_level_location(input_dict) {
 
     if (!check_current_location) {
         let _parent = top_level_location;
-        let child_filename_array = fs.readdirSync(to_platform_path(_parent));
+        let child_filename_array = list_names(to_internal_path(_parent));
 
         if (child_filename_array.length === 0) {
             console.log('no child file found');
@@ -590,7 +647,7 @@ function next_image_in_top_level_location(input_dict) {
         }
 
 
-        let child_filename_array = fs.readdirSync(to_platform_path(_parent));
+        let child_filename_array = list_names(to_internal_path(_parent));
         let sorting_method = default_sorting_method;
         if (saved_sorting_method_array != null) {
             if (saved_sorting_method_array.length > 0) {
@@ -726,7 +783,7 @@ function next_image_in_top_level_location(input_dict) {
             'top_level_location': top_level_location,
             'ignore_case': true,
         })) {
-            let child_filename_array = fs.readdirSync(to_platform_path(_indexing_location));
+            let child_filename_array = list_names(to_internal_path(_indexing_location));
             // TOOD handle sorting
             let current_idx = child_filename_array.indexOf(_exclude_filename);
 
@@ -819,7 +876,8 @@ function next_image_in_top_level_location(input_dict) {
  * @returns {boolean|undefined} truthy when a new image was shown
  */
 function next_image(backward, options) {
-    const { steps = get_page_step(), wrap = true } = options || {};
+    const { steps = get_page_step(), wrap = state.loop_images_in_current_directory } = options || {};
+    state.nav_hit_end = false;
 
     const current_path = state.showing_image_absolute_path;
     if (current_path == null) {
@@ -846,8 +904,7 @@ function next_image(backward, options) {
 
     const next = images[target_index({ current, length: images.length, steps, backward, wrap })];
     if (to_web_friendly_path(current_path) === to_web_friendly_path(next.filepath)) {
-        // TODO handle loop back to first image feedback
-        console.error('there is no other image to show');
+        state.nav_hit_end = true; // the caller shows the end-of-directory feedback
         return;
     }
 
@@ -932,7 +989,7 @@ function show_next_directory(backward) {
         }
     }
 
-    let child_filename_array = fs.readdirSync(to_platform_path(parent_path));
+    let child_filename_array = list_names(to_internal_path(parent_path));
     if (child_filename_array.length == 0) {
         console.log('no child found');
         return;
@@ -961,7 +1018,7 @@ function show_next_directory(backward) {
         _tmp_file_info_array.push(_tmp_file_info);
     }
 
-    _tmp_file_info_array = sort_file_info_array_with_state(_tmp_file_info_array);
+    _tmp_file_info_array = sort_file_info_array_with_state(_tmp_file_info_array, parent_path);
     let _tmp_child_filename_array = [];
     for (let i = 0; i < _tmp_file_info_array.length; i++) {
         let _tmp_file_info = _tmp_file_info_array[i];
@@ -1146,7 +1203,7 @@ function find_next_image_in_location(input_dict) {
 
     let _parent_location_absolute_path = path.resolve(to_platform_path(_parent_location));
     // TODO handle deleted location
-    let child_filename_array = fs.readdirSync(_parent_location_absolute_path);
+    let child_filename_array = list_names(to_internal_path(_parent_location_absolute_path));
     if (child_filename_array == null) {
         console.error(_parent_location_absolute_path);
         console.error('cannot list files in parent location');
@@ -1235,7 +1292,7 @@ function _next_image3() {
     }
 
     // valid_image_filepath_info_array = sort_filename_array_method0(valid_image_filepath_info_array);
-    valid_image_filepath_info_array = sort_file_info_array_with_state(valid_image_filepath_info_array);
+    valid_image_filepath_info_array = sort_file_info_array_with_state(valid_image_filepath_info_array, current_showing_image_directory);
 
     let current_showing_image_index = -1;
     for (let i = 0; i < valid_image_filepath_info_array.length; i++) {
@@ -1351,7 +1408,118 @@ function show_from_history(entry) {
 
 /** next_image, optionally falling back to the "force" variant */
 function navigate_with_fallback(backward) {
-    return next_image(backward) || (state.use_next_image2_fallback && next_image2(backward));
+    const moved = next_image(backward) || (state.use_next_image2_fallback && next_image2(backward));
+    if (moved) {
+        end_indicator.clear();
+        return moved;
+    }
+
+    if (state.nav_hit_end) {
+        end_indicator.reached(backward);
+        return true; // handled: the feedback is the answer
+    }
+    return moved;
+}
+
+/** Jump to the first / last image of the directory that is showing. */
+function show_directory_edge(last) {
+    const current_path = state.showing_image_absolute_path;
+    if (current_path == null) { return false; }
+
+    const directory = os_path_split(current_path).parent;
+    const images = get_sorted_images(directory);
+    if (images.length === 0) { return false; }
+
+    const target = images[last ? images.length - 1 : 0];
+    if (target.filepath === current_path) { return false; }
+    end_indicator.clear();
+    return show_single_image({
+        'filepath': target.filepath,
+        'parent': directory,
+        'gallery_root': state.showing_image_gallery_root,
+    });
+}
+
+/** What holding the key at the end does (see state.end_action). */
+function complete_end_hold(backward) {
+    if (state.end_action === 'next_directory') {
+        commands.execute(backward ? 'nav.previous_directory' : 'nav.next_directory');
+    } else {
+        // wrap: forward goes to the first image, backward to the last
+        commands.execute(backward ? 'nav.last' : 'nav.first');
+    }
+}
+
+// ---- blacklist ----
+
+function show_image_or_clear(file_info) {
+    if (file_info) {
+        return show_single_image(file_info);
+    }
+    clear(by_id('preview_view'));
+    state.showing_image_absolute_path = null;
+    return true;
+}
+
+function blacklist_current_image() {
+    const current_path = state.showing_image_absolute_path;
+    if (current_path == null) { return false; }
+
+    const { parent: directory, filename } = os_path_split(current_path);
+    const before = get_sorted_images(directory);
+    const idx = before.findIndex((info) => info.filename === filename);
+
+    blacklist.add(current_path, 'image');
+    refresh_after_blacklist();
+
+    const after = get_sorted_images(directory);
+    const neighbour = after[Math.min(Math.max(idx, 0), after.length - 1)];
+    if (neighbour) {
+        return show_image_or_clear({ filepath: neighbour.filepath, parent: directory, gallery_root: state.showing_image_gallery_root });
+    }
+    return show_next_directory(false) || show_image_or_clear(null);
+}
+
+function blacklist_current_directory() {
+    const current_path = state.showing_image_absolute_path;
+    if (current_path == null) { return false; }
+
+    // move out first: the neighbour search needs the current directory to still be listed
+    const directory = os_path_split(current_path).parent;
+    const moved = show_next_directory(false);
+    blacklist.add(directory, 'directory');
+    refresh_after_blacklist();
+    return moved || show_image_or_clear(null);
+}
+
+function refresh_after_blacklist() {
+    state.current_file_listing_cache = null;
+    render_global_listing_location_array();
+    if (blacklist_view) { blacklist_view.refresh(); }
+}
+
+// ---- sorting memory ----
+
+/** Remember (or forget, when already remembered) the current sorting method for a directory or the gallery. */
+function toggle_sort_memory(scope) {
+    const current_path = state.showing_image_absolute_path;
+    if (current_path == null) { return false; }
+
+    const directory = scope === 'gallery'
+        ? (state.showing_image_gallery_root || os_path_split(current_path).parent)
+        : os_path_split(current_path).parent;
+
+    const method = state.sorting_method;
+    if (sort_memory.owner(directory) === directory && sort_memory.lookup(directory) === method) {
+        sort_memory.forget(directory);
+        end_indicator.message(`Sorting no longer remembered for ${directory}`);
+    } else {
+        sort_memory.set(directory, method);
+        end_indicator.message(`Always using ${method} for ${directory}`);
+    }
+    state.current_file_listing_cache = null;
+    rerender_current_page();
+    return true;
 }
 
 for (const [id, definition] of Object.entries({
@@ -1366,6 +1534,17 @@ for (const [id, definition] of Object.entries({
     'nav.previous_directory': { title: 'First image of previous directory', locked: true, run: () => show_next_directory(true) },
     'nav.history_back': { title: 'Back to the previously viewed image', locked: true, run: () => show_from_history(view_history.back()) },
     'nav.history_forward': { title: 'Forward to the next viewed image', locked: true, run: () => show_from_history(view_history.forward()) },
+    'nav.first': { title: 'First image of the directory', locked: true, run: () => show_directory_edge(false) },
+    'nav.last': { title: 'Last image of the directory', locked: true, run: () => show_directory_edge(true) },
+    'nav.end_action.toggle': {
+        title: 'At the end: hold to wrap to the beginning / go to the next directory',
+        run() { state.end_action = state.end_action === 'wrap' ? 'next_directory' : 'wrap'; end_indicator.message(`At the end: ${describe_end_action(false)}`); return true; },
+    },
+    'image.blacklist': { title: 'Blacklist the current image', locked: true, run: () => blacklist_current_image() },
+    'directory.blacklist': { title: 'Blacklist the current directory', locked: true, run: () => blacklist_current_directory() },
+    'blacklist.manager.toggle': { title: 'Show/hide the blacklist manager', run: () => { blacklist_view.toggle(); return true; } },
+    'blacklist.manager.close': { title: 'Close the blacklist manager', run: () => { blacklist_view.close(); return true; } },
+    'sort.remember': { title: 'Always use the current sorting method for this directory/gallery (toggle)', run: (scope) => toggle_sort_memory(scope) },
     'nav.skip_next': { title: 'Skip forward by the skip count', locked: true, run: () => skip_next_image(false) },
     'nav.skip_previous': { title: 'Skip backward by the skip count', locked: true, run: () => skip_next_image(true) },
 
@@ -1434,13 +1613,14 @@ const listing = create_listing({
     scroll_root: document.getElementById('popup_container'),
     // read the directory continuously: the first entries show at once, sorting happens when complete
     stream_children(local_path, handlers) {
-        return stream_directory(fs.promises.opendir, to_platform_path(local_path), handlers);
+        return dirindex.request(local_path, handlers);
     },
+    is_hidden: (full_path) => blacklist.has(full_path),
     sort_names(local_path, names) {
         return sort_file_info_array_with_state(names.map((filename) => ({
             filename,
             filepath: join_path([local_path, filename]),
-        }))).map((info) => info.filename);
+        })), local_path).map((info) => info.filename);
     },
     get_path_info,
     join_path,
@@ -1450,11 +1630,11 @@ const listing = create_listing({
     resolve: (local_path) => path.resolve(to_platform_path(local_path)),
     open_image: show_single_image,
     list_children(local_path) {
-        const file_infos = fs.readdirSync(to_platform_path(local_path)).map((filename) => ({
+        const file_infos = dirindex.read_sync(local_path).map((filename) => ({
             filename,
             filepath: join_path([local_path, filename]), // time based sorting needs the path
         }));
-        return sort_file_info_array_with_state(file_infos).map((file_info) => file_info['filename']);
+        return sort_file_info_array_with_state(file_infos, local_path).map((file_info) => file_info['filename']);
     },
     first_image_in: (local_path) => next_image_in_top_level_location({
         'current_location': null,
@@ -1463,6 +1643,38 @@ const listing = create_listing({
         'backward': false,
     }),
 });
+
+// ---- end of directory feedback + blacklist manager ----
+
+function describe_end_action(backward) {
+    if (state.end_action === 'next_directory') {
+        return backward ? 'go to the previous directory' : 'go to the next directory';
+    }
+    return backward ? 'go to the last image' : 'go back to the first image';
+}
+
+const end_indicator = create_end_indicator({
+    parent: document.body,
+    preview: document.getElementById('preview_view') || document.body,
+    on_complete: complete_end_hold,
+    describe_action: describe_end_action,
+});
+
+const blacklist_view = create_blacklist_view({
+    parent: document.body,
+    blacklist,
+    on_restore: () => refresh_after_blacklist(),
+    on_close: () => { state.blacklist_manager_open = false; },
+});
+const toggle_manager_flag = () => { state.blacklist_manager_open = blacklist_view.is_open(); };
+const manager = blacklist_view;
+for (const name of ['show', 'toggle']) {
+    const original = manager[name];
+    manager[name] = (...args) => { original(...args); toggle_manager_flag(); };
+}
+
+// releasing the key cancels a hold at the end of the directory
+document.body.addEventListener('keyup', () => end_indicator.release());
 
 // ---- mouse cursor: hide it while it rests on the image ----
 

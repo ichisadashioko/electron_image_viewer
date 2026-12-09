@@ -273,6 +273,10 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             WindowEvent::ModifiersChanged(mods) => self.modifiers = mods.state(),
+            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Released => {
+                self.call("on_key_up", ());
+                self.apply_requests(event_loop);
+            }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
                 let mods = self.modifiers;
                 if let (Some(lua), Some(key)) = (&self.lua, key_name(&event.logical_key)) {

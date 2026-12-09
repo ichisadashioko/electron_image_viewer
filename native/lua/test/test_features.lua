@@ -156,14 +156,14 @@ T.test('the listing is read once per expansion, not per frame', function()
     for _ = 1, 5 do app.on_wheel(1, 20, 20) end
     T.eq(calls, 1)
 
-    -- collapsing drops the listing; expanding reads it again
+    -- collapsing drops our view of it; expanding again is answered from the shared directory index
     app.panel.scroll = 0
     app.on_mouse({ button = 'left', x = 20, y = 8 + 1 * 20 + 5 }) -- row 2: the location
     T.eq(app.panel.dirs[big], nil)
     app.on_mouse({ button = 'left', x = 20, y = 8 + 1 * 20 + 5 })
     T.settle(app.panel)
     app.on_draw(g)
-    T.eq(calls, 2)
+    T.eq(calls, 1, 'the directory was not read again')
 
     -- a sorting change invalidates cached listings
     app.commands.execute('sort.set', 'SORTING_METHOD_BY_INT_GROUPS')
@@ -190,7 +190,7 @@ T.test('entries show while the directory is still being read, sorted only when c
         { entries = { 'e.png', 'd.png' }, done = false },
         { entries = {}, done = true },
     }
-    local step, cancelled = 0, nil
+    local step = 0
     local fake = wrap({
         list_dir_start = function() return 7 end,
         list_dir_poll = function(handle)
@@ -200,7 +200,6 @@ T.test('entries show while the directory is still being read, sorted only when c
             for i, n in ipairs(s.entries) do entries[i] = { name = n, is_dir = false } end
             return { entries = entries, done = s.done, failed = false }
         end,
-        list_dir_cancel = function(handle) cancelled = handle end,
     })
     local app = new_app(fake)
     app.state.locations = { big }
@@ -223,13 +222,6 @@ T.test('entries show while the directory is still being read, sorted only when c
     T.truthy(status():find('5 entries'), 'status row while loading')
     T.eq(names(), { 'a.png', 'b.png', 'c.png', 'd.png', 'e.png' }, 'sorted once complete')
     T.eq(status(), nil, 'status row is gone')
-
-    -- collapsing a directory that is still loading cancels the read
-    step = 0
-    app.panel.invalidate()
-    names()
-    app.panel.invalidate()
-    T.eq(cancelled, 7)
 end)
 
 -- ---- cursor ----
@@ -397,6 +389,278 @@ T.test('the app walks back and forward through viewed images', function()
     chord('shift+enter', 'left')
     app.on_key({ key = 'right' })
     T.eq(name(), '3.png')
+end)
+
+-- ---- directory index, blacklist, sort memory ----
+
+T.test('dirindex: quick for small directories, cached until the mtime changes, name order', function()
+    local index = require('lib.dirindex').new(host)
+    local dir = root .. '/di'
+    host.mkdir(dir)
+    for _, n in ipairs({ 'b.png', 'c.png', 'a.png' }) do host.write_text(dir .. '/' .. n, 'x') end
+    local entries = index.read_sync(dir)
+    local names = {}
+    for i, e in ipairs(entries) do names[i] = e.name end
+    T.eq(names, { 'a.png', 'b.png', 'c.png' })
+    T.truthy(index.is_complete(dir))
+    T.eq(index.quick(dir), entries, 'answered from the cache')
+
+    local until_time = os.clock() + 0.02
+    while os.clock() < until_time do end -- let the directory's mtime move on
+    host.write_text(dir .. '/d.png', 'x')
+    T.eq(index.is_complete(dir), false, 'a changed directory is read again')
+    T.eq(#index.read_sync(dir), 4)
+    T.eq(index.read_sync(root .. '/missing'), {}, 'unreadable directory: empty')
+end)
+
+T.test('blacklist: entries hide their descendants, persist, and can be undone', function()
+    local bl = require('lib.blacklist')
+    local saved
+    local store = { load = function() return saved end, save = function(v) saved = v end }
+    local b = bl.new(store, function() return 100 end)
+    T.eq(b.has('/a/b.png'), false)
+    b.add('/a/b.png', 'image')
+    b.add('/x/dir/', 'directory')
+    T.truthy(b.has('/a/b.png'))
+    T.eq(b.has('/a/c.png'), false)
+    T.truthy(b.has('/x/dir/deep/er/1.png'))
+    T.eq(b.has('/x/dir2/1.png'), false, 'prefix of a name is not an ancestor')
+    T.eq(b.add('/a/b.png', 'image'), false)
+
+    local again = bl.new(store)
+    T.eq(#again.list(), 2)
+    T.truthy(again.remove('/x/dir'))
+    T.eq(again.has('/x/dir/1.png'), false)
+    T.eq(#bl.new({ load = function() error('corrupt') end, save = function() end }).list(), 0)
+end)
+
+T.test('sort memory: nearest remembered ancestor wins', function()
+    local saved = {}
+    local m = require('lib.sort_memory').new({ load = function() return saved end, save = function(v) saved = v end })
+    T.eq(m.lookup('/g/a'), nil)
+    m.set('/g', 'M1')
+    m.set('/g/special', 'M2')
+    T.eq(m.lookup('/g/a/b'), 'M1')
+    T.eq(m.lookup('/g/special/x'), 'M2')
+    T.eq(m.owner('/g/a/b'), '/g')
+    T.truthy(m.forget('/g/special'))
+    T.eq(m.lookup('/g/special/x'), 'M1')
+    T.eq(m.lookup('/other'), nil)
+end)
+
+-- ---- end of directory, edges, blacklist, remembered sorting in the app ----
+
+local function make_gallery(name, files)
+    local dir = root .. '/' .. name
+    host.mkdir(dir)
+    for _, n in ipairs(files) do host.write_text(dir .. '/' .. n, 'x') end
+    return dir
+end
+local function shown_name() return host.current_view()[1]:match('[^/]+$') end
+
+T.test('shift+home / shift+end jump to the first / last image', function()
+    local dir = make_gallery('edges', { '1.png', '2.png', '3.png', '4.png' })
+    local app = new_app()
+    app.open_path(dir)
+    app.on_key({ key = 'end', shift = true })
+    T.eq(shown_name(), '4.png')
+    app.on_key({ key = 'home', shift = true })
+    T.eq(shown_name(), '1.png')
+end)
+
+T.test('next at the end shows feedback; holding for 2 seconds continues, releasing cancels', function()
+    local now = 0
+    local app = new_app(wrap({ now = function() return now end }))
+    local dir = make_gallery('endhold', { '1.png', '2.png', '3.png' })
+    app.open_path(dir)
+    app.commands.execute('nav.last')
+
+    app.on_key({ key = 'right' })
+    T.eq(shown_name(), '3.png', 'did not wrap')
+    T.truthy(app.end_indicator.is_holding())
+    app.on_key({ key = 'right', repeat_ = true }) -- key repeat changes nothing
+    now = 1.9
+    app.on_tick(now)
+    T.eq(shown_name(), '3.png', 'not held long enough')
+    now = 2.05
+    app.on_tick(now)
+    T.eq(shown_name(), '1.png', 'wrapped back to the beginning')
+    T.eq(app.end_indicator.is_holding(), false)
+
+    -- released early: nothing happens
+    app.commands.execute('nav.last')
+    now = 10
+    app.on_key({ key = 'right' })
+    app.on_key_up()
+    now = 13
+    app.on_tick(now)
+    T.eq(shown_name(), '3.png')
+
+    -- the mouse only gets the feedback (it cannot be held)
+    app.on_mouse({ button = 'left', x = 900, y = 500 })
+    T.eq(shown_name(), '3.png')
+    now = 20
+    app.on_tick(now)
+    T.eq(shown_name(), '3.png')
+
+    -- going back from the first image wraps to the last
+    app.commands.execute('nav.first')
+    now = 30
+    app.on_key({ key = 'left' })
+    now = 32.1
+    app.on_tick(now)
+    T.eq(shown_name(), '3.png', 'backward wraps to the last image')
+
+    -- configured to continue in the next directory instead
+    make_gallery('endhold_next', { 'z.png' })
+    app.state.end_action = 'next_directory'
+    app.state.gallery_root = root
+    app.commands.execute('nav.last')
+    now = 40
+    app.on_key({ key = 'right' })
+    now = 42.1
+    app.on_tick(now)
+    T.truthy(host.current_view()[1]:find('endhold_next', 1, true), 'went to another directory')
+end)
+
+T.test('blacklisting an image, a directory, and undoing from the manager', function()
+    local dir = make_gallery('bl', { '1.png', '2.png', '3.png', '4.png', '5.png' })
+    local other = make_gallery('bl_other', { 'a.png' })
+    local config = root .. '/bl_cfg'
+    host.mkdir(config)
+    local app = App.create(host, { config_dir = config })
+    app.start({})
+    app.open_path(dir)
+    app.state.gallery_root = root
+
+    app.on_key({ key = 'right' })
+    T.eq(shown_name(), '2.png')
+    app.on_key({ key = 'delete', shift = true })
+    T.eq(shown_name(), '3.png', 'moved on to the next image')
+    T.truthy(app.blacklist.has(dir .. '/2.png'))
+    app.commands.execute('nav.first')
+    app.on_key({ key = 'right' })
+    T.eq(shown_name(), '3.png', 'the blacklisted image is skipped')
+
+    -- persisted
+    local again = App.create(host, { config_dir = config })
+    again.start({})
+    T.truthy(again.blacklist.has(dir .. '/2.png'))
+
+    -- the last image falls back to the previous one
+    app.commands.execute('nav.last')
+    app.on_key({ key = 'delete', shift = true })
+    T.eq(shown_name(), '4.png')
+
+    -- the manager screen
+    T.eq(#app.blacklist.list(), 2)
+    app.on_key({ key = 'b' })
+    T.truthy(app.state.blacklist_manager_open)
+    local g_ops = {}
+    local g = { width = 1280, height = 720, rect = function() end, clip = function() end, measure = function() return 0 end,
+        text = function(x, y, text) g_ops[#g_ops + 1] = text end }
+    app.on_draw(g)
+    local listed = 0
+    for _, t in ipairs(g_ops) do if t:find('bl/', 1, true) then listed = listed + 1 end end
+    T.eq(listed, 2, 'both entries are drawn')
+
+    -- click "undo" on the first row (the newest)
+    local bx, by, bw = 128, 72, 1024
+    app.on_mouse({ button = 'left', x = bx + bw - 12 - 20, y = by + 12 + 24 + 24 + 5 })
+    T.eq(#app.blacklist.list(), 1, 'one entry restored')
+    app.on_key({ key = 'escape' })
+    T.eq(app.state.blacklist_manager_open, false)
+    for _, e in ipairs(app.blacklist.list()) do app.blacklist.remove(e.path) end
+
+    -- directories: move out first, then hide
+    app.open_path(dir)
+    app.state.gallery_root = root
+    app.on_key({ key = 'enter', shift = true })
+    app.on_key({ key = 'delete' })
+    T.truthy(app.blacklist.has(dir), 'the directory is blacklisted')
+    T.truthy(app.blacklist.has(dir .. '/1.png'), 'and everything below it')
+    T.eq(host.current_view()[1]:find(dir .. '/', 1, true), nil, 'moved out of the blacklisted directory')
+end)
+
+T.test('"always use this sorting method" is remembered per directory and persisted', function()
+    local dir = make_gallery('sorted', { '2.png', '10.png', '1.png' })
+    local config = root .. '/sm_cfg'
+    host.mkdir(config)
+    local app = App.create(host, { config_dir = config })
+    app.start({})
+
+    local by_number, by_name = 'SORTING_METHOD_BY_INT_GROUPS', 'SORTING_METHOD_IGNORE_EXTENSION_AND_SORT_BY_BASENAME'
+    app.state.sorting_method = by_number
+    app.open_path(dir)
+    app.commands.execute('nav.first')
+    app.on_key({ key = 'right' })
+    T.eq(shown_name(), '2.png', 'numeric order')
+
+    app.on_key({ key = 'o', shift = true }) -- remember it for this directory
+    T.eq(app.sort_memory.lookup(dir), by_number)
+    app.state.sorting_method = by_name
+    app.commands.execute('nav.first')
+    app.on_key({ key = 'right' })
+    T.eq(shown_name(), '2.png', 'the directory keeps its own method')
+
+    local again = App.create(host, { config_dir = config })
+    again.start({})
+    T.eq(again.sort_memory.lookup(dir), by_number, 'persisted')
+
+    app.state.sorting_method = by_number
+    app.on_key({ key = 'o', shift = true }) -- toggles off again
+    T.eq(app.sort_memory.lookup(dir), nil)
+
+    -- remembering for the gallery covers its sub directories
+    app.on_key({ key = 'enter', shift = true })
+    app.on_key({ key = 'o' })
+    T.eq(app.sort_memory.lookup(dir), by_number)
+end)
+
+T.test('after sorting the panel continues from where the reader was', function()
+    local script = {}
+    local arrival = {}
+    for i = 0, 599 do arrival[#arrival + 1] = string.format('f%03d.png', (i * 7) % 600) end
+    local polls = 0
+    local fake = wrap({
+        list_dir_start = function() return 9 end,
+        list_dir_poll = function()
+            polls = polls + 1
+            local entries = {}
+            if polls == 1 then
+                for i = 1, 600 do entries[i] = { name = arrival[i], is_dir = false } end
+            end
+            return { entries = entries, done = polls >= 3, failed = false }
+        end,
+    })
+    local app = new_app(fake)
+    app.state.locations = { big }
+    app.panel.visible = true
+    app.panel.expanded[big] = true
+    app.panel.rows() -- poll 1: everything arrived, still loading
+
+    -- the reader scrolls down one step while loading (arrival order)
+    local idx = require('lib.windowed')
+    local function first_node_index()
+        for i, r in ipairs(app.panel.rows()) do if r.kind == 'node' and r.path ~= big then return i, r end end
+    end
+    local d = app.panel.dirs[big]
+    d.offset = 100
+    app.panel.scroll = 20 * 3
+    local _, reading = first_node_index() -- poll 2 happens here
+    app.panel.rows() -- poll 3: done and sorted
+    local rows = app.panel.rows()
+    local first
+    for _, r in ipairs(rows) do if r.kind == 'node' and r.path ~= big then first = r break end end
+    T.truthy(first, 'rows exist after sorting')
+    local name_at_view = first.text:match('%S+')
+    T.truthy(name_at_view ~= 'f000.png', 'did not jump back to the top of the sorted listing')
+    local sorted = {}
+    for i, n in ipairs(arrival) do sorted[i] = n end
+    table.sort(sorted)
+    local pos
+    for i, n in ipairs(sorted) do if n == name_at_view then pos = i end end
+    T.truthy(pos and pos > 50, 'window continues around the entry the reader was at (' .. tostring(pos) .. ')')
 end)
 
 T.test('cleanup', function() host.remove_all(root) end)

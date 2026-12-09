@@ -61,3 +61,19 @@ The last matching binding wins. Run `keybindings.reload` (bind it to a key) to r
 * The mouse cursor hides after `state.cursor_hide_delay_ms` (2000) of resting on the image and returns on movement.
 * Directory listings render at most 200 entries per directory; scrolling to the "more above/below" row slides
   the window (`lib/windowed.js`, `ui/listing.js`).
+
+# end of directory, edges, blacklist, remembered sorting
+
+* `shift+home` / `shift+end`: first / last image of the directory.
+* Reaching the end shows feedback (the image bumps, a label and a 2 second bar). Keep the key held until the bar
+  is full to continue; `e` toggles what that does: wrap to the first image, or go to the next directory
+  (`state.end_action`). Releasing the key cancels. `state.loop_images_in_current_directory` wraps at once instead.
+* `shift+delete` blacklists the current image, `shift+enter` then `delete` the current directory. Blacklisted entries
+  are hidden from the side panel and navigation (`user_data/blacklist.json`). `b` opens the manager screen where
+  each entry has an Undo button.
+* `shift+o` remembers the current sorting method for the current directory, `shift+enter` then `o` for the whole
+  gallery; pressing it again with the same method forgets it (`user_data/sort_memory.json`). A directory uses its own
+  remembered method, else its nearest remembered ancestor, else the global choice.
+* All directory reads go through `lib/dirindex.js`: read in chunks, shared by the side panel and navigation, cached
+  until the directory's mtime changes. Opening an image in a big directory shows it first; the spread / navigation
+  catch up when the read completes. Sorting the side panel keeps you at the entry you were looking at.

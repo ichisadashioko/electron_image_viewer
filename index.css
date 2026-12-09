@@ -204,3 +204,38 @@ button {
 .double_page>img.double_image_right {
     object-position: left center;
 }
+
+/* ---- end of directory feedback ---- */
+@keyframes end_bump_x {
+    0% { transform: translateX(0); }
+    25% { transform: translateX(-18px); }
+    50% { transform: translateX(14px); }
+    75% { transform: translateX(-8px); }
+    100% { transform: translateX(0); }
+}
+@keyframes end_fill_bar {
+    from { width: 0; }
+    to { width: 100%; }
+}
+#preview_view.end_bump { animation: end_bump_x 0.35s ease-out; }
+.end_indicator {
+    position: fixed; left: 50%; bottom: 40px; transform: translateX(-50%);
+    min-width: 320px; padding: 10px 16px; background: rgba(0, 0, 0, 0.8); border-radius: 6px; z-index: 50;
+    text-align: center; pointer-events: none;
+}
+.end_bar { margin-top: 8px; height: 6px; background: #333; border-radius: 3px; overflow: hidden; }
+.end_fill { height: 100%; width: 0; background: #0f0; animation-timing-function: linear; animation-fill-mode: forwards; }
+.end_indicator.filling .end_fill { animation-name: end_fill_bar; }
+.end_indicator.hidden { display: none; }
+
+/* ---- blacklist manager ---- */
+.blacklist_view { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.85); z-index: 60; display: flex; justify-content: center; align-items: center; }
+.blacklist_view.hidden { display: none; }
+.blacklist_panel { width: 70%; max-height: 80%; display: flex; flex-direction: column; background: #111; padding: 16px; border-radius: 6px; }
+.blacklist_title { font-weight: bold; margin-bottom: 8px; }
+.blacklist_list { overflow-y: auto; flex: 1; }
+.blacklist_row { display: flex; gap: 12px; padding: 4px 0; }
+.blacklist_path { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.blacklist_kind { color: #888; width: 2.5em; }
+.blacklist_undo, .blacklist_close { cursor: pointer; color: #0f0; }
+.blacklist_close { margin-top: 10px; text-align: right; }
