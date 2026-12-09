@@ -1,0 +1,4 @@
+# Keep builds from taking over the machine: at most 2 parallel jobs (half of a 4 core CPU).
+# Raise it, or pass `-j N`, on a bigger machine.
+[build]
+jobs = 2

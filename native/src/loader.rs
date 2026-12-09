@@ -2,12 +2,15 @@
 //!
 //! The UI thread never touches the disk: `request` queues the images being shown (urgent),
 //! `prefetch` queues read-ahead (background, replaced on every call so stale work is dropped),
-//! and `get` only looks at what has finished.
+//! and `get` only looks at what has finished. Workers also scale what they decode to the sizes the
+//! window shows (`set_targets`), so showing a prefetched image costs a copy and not a resize.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
+
+use crate::render::{fit, Scaled};
 
 /// A decoded image, straight RGBA8.
 pub struct Decoded {
@@ -31,8 +34,17 @@ enum Slot {
     Failed(String),
 }
 
+/// Scaled copies kept (each is about one screenful of pixels).
+const SCALED_KEEP: usize = 16;
+
 #[derive(Default)]
 struct Inner {
+    /// Scaled copies, least recently used first.
+    scaled: VecDeque<((PathBuf, usize, usize), Arc<Scaled>)>,
+    /// The slot sizes the window currently shows images in.
+    targets: Vec<(usize, usize)>,
+    /// Decoded images that still need scaling to new targets.
+    rescale: VecDeque<PathBuf>,
     slots: HashMap<PathBuf, Slot>,
     /// Ready entries, least recently used first.
     lru: VecDeque<PathBuf>,
@@ -117,6 +129,34 @@ impl Loader {
         self.shared.wakeup.notify_all();
     }
 
+    /// Tell the workers which slot sizes are shown. A change queues the cached images for scaling.
+    pub fn set_targets(&self, targets: Vec<(usize, usize)>) {
+        let mut inner = self.shared.inner.lock().unwrap();
+        if inner.targets == targets {
+            return;
+        }
+        inner.targets = targets;
+        let recent: Vec<PathBuf> = inner.lru.iter().rev().take(SCALED_KEEP / 2).cloned().collect();
+        inner.rescale = recent.into_iter().collect();
+        drop(inner);
+        self.shared.wakeup.notify_all();
+    }
+
+    /// A scaled copy that is already made, if any.
+    pub fn scaled(&self, path: &Path, w: usize, h: usize) -> Option<Arc<Scaled>> {
+        let mut inner = self.shared.inner.lock().unwrap();
+        let pos = inner.scaled.iter().position(|(k, _)| k.0 == path && k.1 == w && k.2 == h)?;
+        let entry = inner.scaled.remove(pos).unwrap();
+        let found = entry.1.clone();
+        inner.scaled.push_back(entry);
+        Some(found)
+    }
+
+    /// Keep a scaled copy made on the calling thread.
+    pub fn store_scaled(&self, path: &Path, w: usize, h: usize, scaled: Arc<Scaled>) {
+        store_scaled(&mut self.shared.inner.lock().unwrap(), path, w, h, scaled);
+    }
+
     pub fn get(&self, path: &Path) -> Status {
         let mut inner = self.shared.inner.lock().unwrap();
         match inner.slots.get(path) {
@@ -139,29 +179,80 @@ impl Loader {
     }
 }
 
+fn store_scaled(inner: &mut Inner, path: &Path, w: usize, h: usize, scaled: Arc<Scaled>) {
+    inner.scaled.retain(|(k, _)| !(k.0 == path && k.1 == w && k.2 == h));
+    inner.scaled.push_back(((path.to_path_buf(), w, h), scaled));
+    while inner.scaled.len() > SCALED_KEEP {
+        inner.scaled.pop_front();
+    }
+}
+
+/// Make the scaled copies of a decoded image that the window needs and nobody has made yet.
+fn scale_for_targets(shared: &Shared, path: &Path, image: &Decoded) {
+    let missing: Vec<(usize, usize)> = {
+        let inner = shared.inner.lock().unwrap();
+        inner
+            .targets
+            .iter()
+            .filter(|(w, h)| !inner.scaled.iter().any(|(k, _)| k.0 == path && k.1 == *w && k.2 == *h))
+            .cloned()
+            .collect()
+    };
+    for (w, h) in missing {
+        let scaled = Arc::new(fit(image, w, h));
+        store_scaled(&mut shared.inner.lock().unwrap(), path, w, h, scaled);
+    }
+}
+
+enum Job {
+    Decode(PathBuf),
+    Scale(PathBuf, Arc<Decoded>),
+}
+
 fn worker(shared: Arc<Shared>) {
     loop {
-        let path = {
+        let job = {
             let mut inner = shared.inner.lock().unwrap();
             loop {
-                let next = inner.urgent.pop_front().or_else(|| inner.background.pop_front());
-                if let Some(path) = next {
+                if let Some(path) = inner.urgent.pop_front().or_else(|| inner.background.pop_front()) {
                     inner.slots.insert(path.clone(), Slot::Decoding);
-                    break path;
+                    break Job::Decode(path);
+                }
+                let mut found = None;
+                while let Some(path) = inner.rescale.pop_front() {
+                    if let Some(Slot::Ready(image)) = inner.slots.get(&path) {
+                        found = Some(Job::Scale(path.clone(), image.clone()));
+                        break;
+                    }
+                }
+                if let Some(job) = found {
+                    break job;
                 }
                 inner = shared.wakeup.wait(inner).unwrap();
             }
         };
 
+        let path = match job {
+            Job::Scale(path, image) => {
+                scale_for_targets(&shared, &path, &image);
+                (shared.on_ready)();
+                continue;
+            }
+            Job::Decode(path) => path,
+        };
         let result = decode(&path);
 
         let mut inner = shared.inner.lock().unwrap();
         match result {
             Ok(image) => {
+                let image = Arc::new(image);
                 inner.bytes += image.rgba.len();
-                inner.slots.insert(path.clone(), Slot::Ready(Arc::new(image)));
-                inner.lru.push_back(path);
+                inner.slots.insert(path.clone(), Slot::Ready(image.clone()));
+                inner.lru.push_back(path.clone());
                 evict(&mut inner, shared.budget);
+                drop(inner);
+                scale_for_targets(&shared, &path, &image);
+                inner = shared.inner.lock().unwrap();
             }
             Err(error) => {
                 inner.slots.insert(path, Slot::Failed(error));

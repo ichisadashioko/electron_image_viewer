@@ -93,3 +93,10 @@ The last matching binding wins. Run `keybindings.reload` (bind it to a key) to r
 Only the directory that is showing (and directories expanded in a visible side panel) keep being read. When you move
 on to another directory, an unfinished read of a big directory pauses (`lib/dirstream.js` `pause/resume`); asking for
 it again resumes it, and after 30 seconds without anybody coming back it is given up (`lib/dirindex.js`).
+
+# first image of a directory (shift+click)
+
+`shift+click` on a directory in the side panel opens its first image without expanding it (ctrl+click does nothing
+special any more). It uses the sorting method that applies to that directory (remembered or selected). A directory
+that cannot be read at once does not freeze the window: the first image among the entries that have arrived is shown,
+and the order settles once the read finishes (`lib/first_image.js`).

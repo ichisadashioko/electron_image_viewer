@@ -808,6 +808,59 @@ T.test('the app pauses the read of a big directory when another one is shown', f
     T.truthy(job.cancelled or job.done, 'and was given up after the timeout')
 end)
 
+-- ---- first image of a directory (panel shift-click) ----
+
+T.test('first image follows the selected sorting method', function()
+    local dir = make_gallery('firstsort', { '2.png', '10.png' })
+    local app = new_app()
+    app.state.sorting_method = 'SORTING_METHOD_FIRST_FOUND_INT'
+    app.open_first_image_in(dir)
+    T.eq(shown_name(), '2.png', 'numeric order')
+    app.state.sorting_method = 'SORTING_METHOD_FILENAME'
+    app.open_first_image_in(dir)
+    T.eq(shown_name(), '10.png', 'plain name order')
+end)
+
+T.test('first image of a huge directory does not wait for the whole read', function()
+    local dir = make_gallery('firstbig', { 'seed.png' })
+    local arrived = {}
+    local fake = wrap({
+        list_dir_start = function(d) if d == dir then return 7001 end return host.list_dir_start(d) end,
+        list_dir_poll = function(h)
+            if h ~= 7001 then return host.list_dir_poll(h) end
+            local out = { entries = arrived, done = false, failed = false }
+            arrived = {}
+            return out
+        end,
+    })
+    local app = new_app(fake)
+
+    T.eq(app.open_first_image_in(dir), false, 'nothing has arrived yet')
+    T.truthy(app.state.pending_first, 'it keeps waiting without blocking')
+
+    arrived = { { name = 'm1.png', is_dir = false }, { name = 'm0.png', is_dir = false } }
+    app.on_tick(0)
+    T.eq(shown_name(), 'm1.png', 'the first image that arrived is shown at once')
+    T.eq(app.state.pending_first, nil)
+end)
+
+T.test('another navigation cancels the wait for the first image', function()
+    local dir = make_gallery('firstcancel', { 'x.png' })
+    local other = make_gallery('firstother', { 'o.png' })
+    local fake = wrap({
+        list_dir_start = function(d) if d == dir then return 7002 end return host.list_dir_start(d) end,
+        list_dir_poll = function(h)
+            if h == 7002 then return { entries = {}, done = false, failed = false } end
+            return host.list_dir_poll(h)
+        end,
+    })
+    local app = new_app(fake)
+    app.open_first_image_in(dir)
+    app.open_path(other .. '/o.png')
+    T.eq(app.state.pending_first, nil)
+    T.eq(shown_name(), 'o.png')
+end)
+
 T.test('cleanup', function() host.remove_all(root) end)
 
 return T

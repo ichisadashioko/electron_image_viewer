@@ -96,3 +96,43 @@ fn cache_respects_its_budget_but_keeps_pinned_images() {
     assert!(matches!(loader.get(&paths[0]), Status::Ready(_)), "the pinned image on screen stays cached");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn workers_scale_prefetched_images_for_the_current_window() {
+    let dir = std::env::temp_dir().join(format!("viewer-prescale-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (a, b) = (dir.join("a.png"), dir.join("b.png"));
+    write_png(&a, 400, 600, [200, 40, 40]);
+    write_png(&b, 300, 300, [10, 20, 30]);
+
+    let loader = Loader::new(2, 64 << 20, || {});
+    let mut renderer = Renderer::default();
+    let (w, h) = (800usize, 600usize);
+    let mut frame = vec![0u32; w * h];
+
+    // showing a teaches the loader the slot size
+    loader.request(&[a.clone()]);
+    wait_ready(&loader, &a);
+    renderer.compose(&loader, &[a.clone()], false, &mut frame, w, h);
+
+    // b is only prefetched, and still gets scaled by a worker before anybody asks for it
+    loader.prefetch(&[b.clone()]);
+    wait_ready(&loader, &b);
+    let start = Instant::now();
+    let scaled = loop {
+        if let Some(s) = loader.scaled(&b, w, h) {
+            break s;
+        }
+        assert!(start.elapsed() < Duration::from_secs(10), "no pre-scaled copy appeared");
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert_eq!((scaled.width, scaled.height), (600, 600));
+
+    // a window resize queues the cached images for scaling to the new size
+    loader.set_targets(vec![(400, 300)]);
+    let start = Instant::now();
+    while loader.scaled(&a, 400, 300).is_none() {
+        assert!(start.elapsed() < Duration::from_secs(10), "resize did not rescale");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}

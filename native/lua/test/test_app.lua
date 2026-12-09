@@ -231,7 +231,7 @@ T.test('the panel: toggles, sorting rows, tree and scrolling', function()
     local function click_row(index, mods)
         app.panel.scroll = math.max(0, (index - 1) * 20 - 60) -- scroll the row into view
         local y = 8 + (index - 1) * 20 + 5 - app.panel.scroll
-        app.on_mouse({ button = 'left', x = 20, y = y, ctrl = mods and mods.ctrl })
+        app.on_mouse({ button = 'left', x = 20, y = y, shift = mods and mods.shift })
     end
     local function find(predicate)
         for i, row in ipairs(app.panel.rows()) do
@@ -260,8 +260,8 @@ T.test('the panel: toggles, sorting rows, tree and scrolling', function()
     T.eq(host.current_view()[1], library .. '/a/2.png', 'clicking an image opens it')
 
     idx = find(function(r) return r.path == library .. '/b' end)
-    click_row(idx, { ctrl = true })
-    T.eq(host.current_view()[1], library .. '/b/1.png', 'ctrl-click opens the first image of a directory')
+    click_row(idx, { shift = true })
+    T.eq(host.current_view()[1], library .. '/b/1.png', 'shift-click opens the first image of a directory')
 
     app.panel.scroll = 0
     app.on_wheel(3, 20, 20)

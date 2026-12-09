@@ -31,7 +31,7 @@ function observe_visible(element, callback, root) {
  *   is_supported_image_file(name) -> boolean
  *   get_filename(path) -> string
  *   resolve(path) -> string                absolute platform path
- *   first_image_in(path) -> string|null
+ *   open_first_image(path, gallery_root)
  *   parent_of(path) -> string
  *   open_image({filepath, parent, gallery_root})
  *   stream_children?(path, {on_chunk, on_done, on_error}) -> cancel   continuous reading; when given, it
@@ -75,16 +75,9 @@ function create_listing(services) {
     function on_click(event, entry, name_div, li) {
         const local_path = entry.filepath;
 
-        if (event.ctrlKey || event.shiftKey) {
-            // open the first image found below this location
-            const first = services.first_image_in(local_path);
-            if (first != null) {
-                services.open_image({
-                    filepath: first,
-                    parent: services.parent_of(local_path),
-                    gallery_root: entry.gallery_root,
-                });
-            }
+        if (event.shiftKey) {
+            // open the first image found below this location (without expanding it)
+            services.open_first_image(local_path, entry.gallery_root);
             return;
         }
 

@@ -101,6 +101,16 @@ function M.new(host, opts)
         return job.entries
     end
 
+    --- What has arrived so far of a read that is still running (arrival order), else nil.
+    function index.partial(dir)
+        local job = index.jobs[dir]
+        if job and not job.done then
+            index.poll(job)
+            return job.entries
+        end
+        return nil
+    end
+
     function index.is_complete(dir) return fresh(dir) ~= nil end
 
     --- True while any read is in progress.

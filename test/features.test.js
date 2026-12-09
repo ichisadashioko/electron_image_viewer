@@ -51,7 +51,7 @@ function make_listing(count, overrides = {}) {
         is_supported_image_file: (n) => n.endsWith('.png'),
         resolve: (p) => p,
         parent_of: () => '/',
-        first_image_in: () => null,
+        open_first_image: () => null,
         open_image: (i) => opened.push(i),
         ...overrides,
     });
@@ -663,4 +663,88 @@ test('dirindex: only wanted directories keep reading; the others pause and are g
     assert.strictEqual(index.is_reading('/c'), false);
     assert.match(errors[errors.length - 1], /given up/);
     assert.strictEqual(names2.length, 200);
+});
+
+// ---- first image of a directory ----
+
+const { create_first_image_finder } = require('../lib/first_image');
+
+function finder_rig({ dirs, quick_dirs, blacklisted = [] }) {
+    // dirs: { '/d': { entries: {name: type}, arrived: [names], reading: bool } }
+    const opened = [];
+    const timers = [];
+    const requested = [];
+    const index = {
+        quick: (d) => (quick_dirs.includes(d) ? Object.keys(dirs[d].entries).sort() : null),
+        partial: (d) => (dirs[d].reading ? dirs[d].arrived : null),
+        is_reading: (d) => !!dirs[d].reading,
+        request: (d) => { requested.push(d); dirs[d].reading = true; },
+    };
+    const finder = create_first_image_finder({
+        dirindex: index,
+        is_blacklisted: (p) => blacklisted.includes(p),
+        sort: (infos, d) => (dirs[d].order ? dirs[d].order.map((n) => infos.find((i) => i.filename === n)).filter(Boolean) : infos),
+        get_path_info: (p) => {
+            const dir = p.slice(0, p.lastIndexOf('/'));
+            const type = dirs[dir] && dirs[dir].entries[p.slice(dir.length + 1)];
+            return type ? { type } : null;
+        },
+        join_path: (a) => a.join('/'),
+        is_supported_image_file: (n) => n.endsWith('.png'),
+        open: (p, root) => opened.push([p, root]),
+        set_timer: (fn) => { timers.push(fn); return timers.length; },
+        clear_timer: (id) => { timers[id - 1] = null; },
+    });
+    return { finder, opened, timers, requested, dirs };
+}
+
+test('first image: a small directory is sorted with the sorting method that applies there', () => {
+    const r = finder_rig({
+        quick_dirs: ['/d'],
+        dirs: { '/d': { entries: { 'a.png': 'regular_file', 'b.png': 'regular_file', 'note.txt': 'regular_file' }, order: ['b.png', 'a.png', 'note.txt'] } },
+    });
+    assert.strictEqual(r.finder.open_first_image_in('/d', '/d'), true);
+    assert.deepStrictEqual(r.opened, [['/d/b.png', '/d']]);
+});
+
+test('first image: goes into sub directories and skips blacklisted entries', () => {
+    const r = finder_rig({
+        quick_dirs: ['/d', '/d/sub'],
+        blacklisted: ['/d/sub/1.png'],
+        dirs: {
+            '/d': { entries: { sub: 'directory', 'z.png': 'regular_file' }, order: ['sub', 'z.png'] },
+            '/d/sub': { entries: { '1.png': 'regular_file', '2.png': 'regular_file' } },
+        },
+    });
+    r.finder.open_first_image_in('/d', '/d');
+    assert.deepStrictEqual(r.opened, [['/d/sub/2.png', '/d']]);
+});
+
+test('first image: a big directory uses what has arrived, and waits (without blocking) until something has', () => {
+    const r = finder_rig({
+        quick_dirs: [],
+        dirs: { '/big': { entries: { 'q.png': 'regular_file', 'r.txt': 'regular_file' }, arrived: [], reading: false } },
+    });
+    assert.strictEqual(r.finder.open_first_image_in('/big', '/big'), false);
+    assert.deepStrictEqual(r.requested, ['/big'], 'the read was started');
+    assert.strictEqual(r.finder.is_waiting(), true);
+
+    r.dirs['/big'].arrived.push('r.txt'); // only a non image so far
+    r.timers[0]();
+    assert.strictEqual(r.opened.length, 0);
+    assert.strictEqual(r.finder.is_waiting(), true);
+
+    r.dirs['/big'].arrived.push('q.png');
+    r.timers[1]();
+    assert.deepStrictEqual(r.opened, [['/big/q.png', '/big']]);
+    assert.strictEqual(r.finder.is_waiting(), false);
+    assert.deepStrictEqual(r.requested, ['/big'], 'the read was shared, not restarted');
+});
+
+test('first image: cancel ends the wait', () => {
+    const r = finder_rig({ quick_dirs: [], dirs: { '/big': { entries: {}, arrived: [], reading: false } } });
+    r.finder.open_first_image_in('/big', '/big');
+    r.finder.cancel();
+    assert.strictEqual(r.finder.is_waiting(), false);
+    assert.strictEqual(r.timers[0], null);
 });

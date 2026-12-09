@@ -59,6 +59,7 @@ test('bind_controls: data-state, data-action, radios', () => {
 
 test('listing expands, collapses and opens images', () => {
     const opened = [];
+    const first_opened = [];
     const tree = { '/r': ['a.png', 'sub'], '/r/sub': [] };
     const listing = create_listing({
         get_path_info: (p) => ({ type: tree[p] ? 'directory' : 'regular_file' }),
@@ -68,7 +69,7 @@ test('listing expands, collapses and opens images', () => {
         is_supported_image_file: (n) => n.endsWith('.png'),
         resolve: (p) => p,
         parent_of: () => '/',
-        first_image_in: () => '/r/a.png',
+        open_first_image: (p, root) => first_opened.push([p, root]),
         open_image: (i) => opened.push(i),
     });
 
@@ -89,8 +90,12 @@ test('listing expands, collapses and opens images', () => {
     assert.ok(!name.classList.contains('expanded'));
     assert.strictEqual(container.children.length, 0);
 
-    name.fire('click', { ctrlKey: true });
-    assert.strictEqual(opened.length, 2);
+    name.fire('click', { shiftKey: true }); // shift+click: the first image, no expanding
+    assert.deepStrictEqual(first_opened, [['/r', '/r']]);
+    assert.ok(!name.classList.contains('expanded'));
+    name.fire('click', { ctrlKey: true }); // ctrl does nothing special any more
+    assert.strictEqual(first_opened.length, 1);
+    assert.ok(name.classList.contains('expanded'));
 });
 
 test('viewer renders single image and manga/normal spreads', () => {

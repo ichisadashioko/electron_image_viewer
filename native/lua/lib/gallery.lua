@@ -9,8 +9,10 @@ function M.new(list_entries)
     local gallery = {}
 
     --- First image below `dir` in forward (or backward) order, descending into sub directories.
-    function gallery.first_image_in(dir, backward)
-        local entries = list_entries(dir)
+    --- `list` (default: the sorted lister) can be a faster one that returns what is known right now.
+    function gallery.first_image_in(dir, backward, list)
+        list = list or list_entries
+        local entries = list(dir)
         local first, last, step = 1, #entries, 1
         if backward then first, last, step = #entries, 1, -1 end
 
@@ -19,7 +21,7 @@ function M.new(list_entries)
             if not entry.is_dir then
                 return entry.path
             end
-            local found = gallery.first_image_in(entry.path, backward)
+            local found = gallery.first_image_in(entry.path, backward, list)
             if found then return found end
         end
         return nil

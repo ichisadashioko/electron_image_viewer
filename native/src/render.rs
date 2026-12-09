@@ -3,8 +3,7 @@
 use crate::loader::{Decoded, Loader, Status};
 use image::imageops::{self, FilterType};
 use image::{ImageBuffer, Rgba};
-use std::collections::VecDeque;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 /// An image scaled to fit a slot, packed as 0x00RRGGBB over black.
@@ -14,19 +13,9 @@ pub struct Scaled {
     pub pixels: Vec<u32>,
 }
 
-#[derive(PartialEq, Clone)]
-struct ScaledKey {
-    path: PathBuf,
-    slot_w: usize,
-    slot_h: usize,
-}
-
-const SCALED_CACHE_LEN: usize = 8;
-
+/// Composes the view. Scaled copies live in the loader, where its workers prepare them ahead of time.
 #[derive(Default)]
-pub struct Renderer {
-    scaled: VecDeque<(ScaledKey, Arc<Scaled>)>,
-}
+pub struct Renderer {}
 
 /// What `compose` found out about the view, for the caller to report.
 #[derive(Default, Debug, PartialEq)]
@@ -53,6 +42,11 @@ impl Renderer {
         }
 
         let count = view.len().min(2);
+        let slot_widths: Vec<usize> = match count {
+            1 => vec![width],
+            _ => vec![width / 2, width - width / 2],
+        };
+        loader.set_targets(slot_widths.iter().map(|w| (*w, height)).collect());
         for (i, path) in view.iter().take(2).enumerate() {
             let (slot_x, slot_w) = match count {
                 1 => (0, width),
@@ -63,7 +57,14 @@ impl Renderer {
                 Status::Loading => report.loading = true,
                 Status::Failed(error) => report.failures.push((path.clone(), error)),
                 Status::Ready(image) => {
-                    let scaled = self.scaled_for(path, &image, slot_w, height);
+                    let scaled = match loader.scaled(path, slot_w, height) {
+                        Some(scaled) => scaled,
+                        None => {
+                            let made = Arc::new(fit(&image, slot_w, height));
+                            loader.store_scaled(path, slot_w, height, made.clone());
+                            made
+                        }
+                    };
                     // in a spread the pages hug the middle so the spine stays tight
                     let x = match (count, i) {
                         (1, _) => slot_x + (slot_w - scaled.width) / 2,
@@ -76,23 +77,6 @@ impl Renderer {
             }
         }
         report
-    }
-
-    fn scaled_for(&mut self, path: &Path, image: &Decoded, slot_w: usize, slot_h: usize) -> Arc<Scaled> {
-        let key = ScaledKey { path: path.to_path_buf(), slot_w, slot_h };
-        if let Some(pos) = self.scaled.iter().position(|(k, _)| *k == key) {
-            let entry = self.scaled.remove(pos).unwrap();
-            let scaled = entry.1.clone();
-            self.scaled.push_back(entry);
-            return scaled;
-        }
-
-        let scaled = Arc::new(fit(image, slot_w, slot_h));
-        self.scaled.push_back((key, scaled.clone()));
-        while self.scaled.len() > SCALED_CACHE_LEN {
-            self.scaled.pop_front();
-        }
-        scaled
     }
 }
 

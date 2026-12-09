@@ -107,9 +107,9 @@ function M.create(host, opts)
     -- ---- directory listings ----
 
     --- Entries of a directory that matter for navigation: sub directories and images, sorted.
-    local function list_entries(dir)
+    local function relevant_infos(dir, raw)
         local infos = {}
-        for _, e in ipairs(dirindex.read_sync(dir)) do
+        for _, e in ipairs(raw) do
             if e.is_dir or path.is_image(e.name) then
                 local full = path.join(dir, e.name)
                 if not blacklist.has(full) then
@@ -117,12 +117,31 @@ function M.create(host, opts)
                 end
             end
         end
+        return infos
+    end
 
+    local function to_entries(infos)
         local out = {}
-        for i, info in ipairs(sorting.sort(infos, effective_method(dir))) do
+        for i, info in ipairs(infos) do
             out[i] = { name = info.filename, path = info.filepath, is_dir = info.is_dir }
         end
         return out
+    end
+
+    local function list_entries(dir)
+        return to_entries(sorting.sort(relevant_infos(dir, dirindex.read_sync(dir)), effective_method(dir)))
+    end
+
+    --- Like list_entries but never waits for a big directory: when it cannot be read right away
+    --- the entries that have arrived so far are used in arrival order (the second result is false).
+    local function list_entries_fast(dir)
+        local raw = dirindex.quick(dir)
+        if raw then
+            return to_entries(sorting.sort(relevant_infos(dir, raw), effective_method(dir))), true
+        end
+        local partial = dirindex.partial(dir)
+        if partial == nil then return {}, true end -- the read failed: nothing to wait for
+        return to_entries(relevant_infos(dir, partial)), false
     end
 
     local gallery = gallery_lib.new(list_entries)
@@ -166,8 +185,10 @@ function M.create(host, opts)
             local entry = images[idx + direction * n]
             if entry then wanted[#wanted + 1] = entry.path end
         end
-        local behind = images[idx - direction]
-        if behind then wanted[#wanted + 1] = behind.path end
+        for n = 1, 2 do -- going back and forth stays instant
+            local behind = images[idx - direction * n]
+            if behind then wanted[#wanted + 1] = behind.path end
+        end
         host.prefetch(wanted)
     end
 
@@ -186,6 +207,7 @@ function M.create(host, opts)
 
     local show
     function show(file_path, root, options)
+        state.pending_first = nil
         file_path = path.normalize(file_path)
         local dir = path.parent(file_path)
         if dir == nil then return false end
@@ -273,8 +295,27 @@ function M.create(host, opts)
         return show(found)
     end
 
-    function app.open_first_image_in(dir, root)
-        local found = gallery.first_image_in(path.normalize(dir), false)
+    --- Open the first image below `dir` (in the sorting method that applies there). A directory that
+    --- is too big to read at once does not freeze the window: the first image that has arrived is
+    --- shown right away, and the order settles when the read has finished.
+    function app.open_first_image_in(dir, root, retrying)
+        dir = path.normalize(dir)
+        local incomplete
+        local found = gallery.first_image_in(dir, false, function(d)
+            local entries, complete = list_entries_fast(d)
+            if not complete and #entries == 0 then incomplete = d end
+            return entries
+        end)
+
+        if found == nil and incomplete then
+            -- nothing has arrived yet: try again on every tick until something has (any other
+            -- navigation cancels the wait)
+            if not retrying then notify('reading ' .. incomplete .. ' ...') end
+            state.pending_first = { dir = dir, root = root }
+            host.request_redraw_after(0.05)
+            return false
+        end
+        state.pending_first = nil
         if found == nil then
             notify('no image found in ' .. dir)
             return false
@@ -647,6 +688,8 @@ function M.create(host, opts)
     --- Called when a timer set with host.request_redraw_after fires.
     function app.on_tick(now)
         dirindex.poll_all()
+        local waiting = state.pending_first
+        if waiting then app.open_first_image_in(waiting.dir, waiting.root, true) end
         if dirindex.busy() then host.request_redraw_after(0.05)
         elseif dirindex.has_paused() then host.request_redraw_after(2) end -- to notice when a pause has lasted too long
         end_indicator.tick(now)

@@ -18,6 +18,7 @@ const { blacklist_store, sort_memory_store } = require('./lib/user_files');
 const { create_blacklist } = require('./lib/blacklist');
 const { create_sort_memory } = require('./lib/sort_memory');
 const { create_end_indicator } = require('./ui/end_indicator');
+const { create_first_image_finder } = require('./lib/first_image');
 const { create_blacklist_view } = require('./ui/blacklist_view');
 
 const view_history = create_history();
@@ -259,6 +260,7 @@ function os_path_split(filepath) {
  * same directory is shown next to it.
  */
 function show_single_image(file_info, { record = true } = {}) {
+    first_image_finder.cancel(); // showing something else ends the wait for a directory's first image
     if (record) {
         view_history.record(file_info);
     }
@@ -1670,11 +1672,20 @@ const listing = create_listing({
         }));
         return sort_file_info_array_with_state(file_infos, local_path).map((file_info) => file_info['filename']);
     },
-    first_image_in: (local_path) => next_image_in_top_level_location({
-        'current_location': null,
-        'top_level_location': local_path,
-        'check_current_location': false,
-        'backward': false,
+    open_first_image: (local_path, gallery_root) => first_image_finder.open_first_image_in(local_path, gallery_root),
+});
+
+const first_image_finder = create_first_image_finder({
+    dirindex,
+    is_blacklisted: (filepath) => blacklist.has(filepath),
+    sort: sort_file_info_array_with_state,
+    get_path_info: (filepath) => get_path_info(filepath),
+    join_path,
+    is_supported_image_file,
+    open: (filepath, gallery_root) => show_single_image({
+        filepath,
+        parent: os_path_split(to_internal_path(filepath)).parent,
+        gallery_root,
     }),
 });
 

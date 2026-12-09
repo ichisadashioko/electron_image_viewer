@@ -304,7 +304,7 @@ function M.new(app, options)
         panel.scroll = scroll or 0
     end
 
-    --- @param ev table { x, y, ctrl }
+    --- @param ev table { x, y, shift }
     function panel.on_click(ev)
         local rows = panel.rows()
         local idx = row_index_at(ev.y)
@@ -319,7 +319,7 @@ function M.new(app, options)
             shift_window(rows, idx)
         elseif row.kind == 'node' then
             if row.is_dir then
-                if ev.ctrl or ev.shift then
+                if ev.shift then
                     app.open_first_image_in(row.path, row.root)
                 elseif panel.expanded[row.path] then
                     panel.expanded[row.path] = nil

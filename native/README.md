@@ -55,7 +55,7 @@ path, `o` next sort method, `F5` reload scripts, `q` quit. Mouse: left/right cli
   (`--state-from-stdin`, no argv size limit): same image or spread, settings, locations, expanded
   directories and panel state. (`app.snapshot()` is the same snapshot `F5` uses.)
 * **Gallery keys** use shift: `shift+left/right` cross directories, `shift+up/down` jump to the
-  previous/next directory. `shift+click` on a directory opens its first image.
+  previous/next directory. `shift+click` on a directory opens its first image (in the sorting method that applies there); in a directory too big to read at once it shows the first image that has arrived instead of waiting.
 * **History**: `shift+enter` then `left` / `right` goes back / forward through the images you viewed
   (a key sequence, like a vscode chord: write `shift+enter left   nav.history_back` in `keybindings.txt`).
 * **Big directories**: an expanded directory contributes at most 200 rows. Scrolling to the "more above/below"
@@ -79,6 +79,18 @@ remember the sorting method (`<config>/sort_memory.json`). Every directory read 
 tables: columns separated by a tab or two or more spaces, `#` comments. Old `.json` files are converted once.
 The end-of-directory hold also works with a held mouse click (`on_mouse_up`). `shift+c` / `shift+enter c`
 copy the image / directory path through `host.copy_text` (the system clipboard API via the `arboard` crate). There is no title bar menu: winit does not report right clicks on the window frame.
+
+## Smooth image switching
+
+Decoding and scaling both happen off the UI thread. Workers decode the images around the one on screen
+(`prefetch_count` ahead, two behind), and right after decoding they scale each one to the slot size the window
+currently shows (`Loader::set_targets`), so showing a prefetched image is a copy and not a resize. A window resize
+queues the cached images for scaling to the new size.
+
+## Building without hogging the CPU
+
+`native/.cargo/config.toml` limits cargo to 2 parallel jobs (half of a 4 core machine). For a one-off, `cargo build -j 1`
+or `nice -n 19 cargo build` lowers it further.
 
 ## Reads nobody looks at
 
