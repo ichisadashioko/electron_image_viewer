@@ -79,19 +79,31 @@ pub fn stat(path: &str) -> Option<Entry> {
     Some(Entry::from_meta(&file_name(path), &meta))
 }
 
-/// Everything in a directory of an archive; None when it cannot be read or does not exist.
-pub fn archive_children(archive_path: &str, inner: &str) -> Option<Vec<Entry>> {
-    let meta = fs::metadata(archive_path).ok()?;
+/// Why the directory of an archive could not be listed.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ListError {
+    /// The archive needs a password nobody has given yet.
+    Locked,
+    /// Unreadable, or no such directory.
+    Failed,
+}
+
+/// Everything in a directory of an archive.
+pub fn archive_children(archive_path: &str, inner: &str) -> Result<Vec<Entry>, ListError> {
+    let meta = fs::metadata(archive_path).map_err(|_| ListError::Failed)?;
     let whole = Entry::from_meta(&file_name(archive_path), &meta);
-    let items = archive::items(archive_path).ok()?;
-    let children = archive::children(&items, inner, whole.mtime)?;
-    Some(children.iter().map(|c| Entry::from_child(c, whole.ctime)).collect())
+    let items = archive::items(archive_path).map_err(|e| match e {
+        archive::Error::NeedsPassword => ListError::Locked,
+        _ => ListError::Failed,
+    })?;
+    let children = archive::children(&items, inner, whole.mtime).ok_or(ListError::Failed)?;
+    Ok(children.iter().map(|c| Entry::from_child(c, whole.ctime)).collect())
 }
 
 /// The bytes of a file, from the disk or from inside an archive.
 pub fn read(path: &str) -> Result<Vec<u8>, String> {
     match archive::split(path) {
-        Some((archive_path, inner)) if !inner.is_empty() => archive::read(&archive_path, &inner),
+        Some((archive_path, inner)) if !inner.is_empty() => archive::read(&archive_path, &inner).map_err(|e| e.to_string()),
         _ => fs::read(path).map_err(|e| e.to_string()),
     }
 }

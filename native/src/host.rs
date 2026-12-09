@@ -114,6 +114,8 @@ pub enum ListMsg {
     Chunk(Vec<Entry>),
     Done,
     Failed,
+    /// An archive that needs a password.
+    Locked,
 }
 
 const LIST_CHUNK: usize = 500;
@@ -159,9 +161,12 @@ fn start_listing(dir: String, filter: ListFilter) -> Listing {
 
         if let Some((archive_path, inner)) = archive::split(&dir) {
             // inside an archive: the entry list comes from the archive's index
-            let Some(entries) = vfs::archive_children(&archive_path, &inner) else {
-                let _ = tx.send(ListMsg::Failed);
-                return;
+            let entries = match vfs::archive_children(&archive_path, &inner) {
+                Ok(entries) => entries,
+                Err(error) => {
+                    let _ = tx.send(if error == vfs::ListError::Locked { ListMsg::Locked } else { ListMsg::Failed });
+                    return;
+                }
             };
             for entry in entries {
                 if !keep_going(&thread_control) {
@@ -215,7 +220,7 @@ fn start_listing(dir: String, filter: ListFilter) -> Listing {
 /// Entries of a directory sorted by name (byte order); unreadable entries are skipped.
 fn list_dir(lua: &Lua, dir: &str) -> LuaResult<Option<Table>> {
     let mut entries: Vec<Entry> = if let Some((archive_path, inner)) = archive::split(dir) {
-        let Some(entries) = vfs::archive_children(&archive_path, &inner) else { return Ok(None) };
+        let Ok(entries) = vfs::archive_children(&archive_path, &inner) else { return Ok(None) };
         entries
     } else {
         let Ok(read) = fs::read_dir(dir) else { return Ok(None) };
@@ -326,7 +331,7 @@ pub fn install(lua: &Lua, state: Shared, args: &Args) -> LuaResult<()> {
         lua.create_function(move |lua, id: u32| {
             let out = lua.create_table()?;
             let entries = lua.create_table()?;
-            let (mut done, mut failed) = (false, false);
+            let (mut done, mut failed, mut locked) = (false, false, false);
             let mut st = s.borrow_mut();
             match st.listings.get(&id) {
                 None => failed = true,
@@ -342,6 +347,7 @@ pub fn install(lua: &Lua, state: Shared, args: &Args) -> LuaResult<()> {
                             }
                             Ok(ListMsg::Done) => { done = true; break; }
                             Ok(ListMsg::Failed) => { failed = true; break; }
+                            Ok(ListMsg::Locked) => { failed = true; locked = true; break; }
                             Err(mpsc::TryRecvError::Empty) => break,
                             Err(mpsc::TryRecvError::Disconnected) => { failed = true; break; }
                         }
@@ -354,6 +360,7 @@ pub fn install(lua: &Lua, state: Shared, args: &Args) -> LuaResult<()> {
             out.set("entries", entries)?;
             out.set("done", done)?;
             out.set("failed", failed)?;
+            out.set("locked", locked)?; // an archive that needs a password
             Ok(out)
         })?,
     )?;
@@ -377,6 +384,9 @@ pub fn install(lua: &Lua, state: Shared, args: &Args) -> LuaResult<()> {
             Ok(())
         })?,
     )?;
+    // the archive a path is in (or is), and trying a password for it
+    host.set("archive_of", lua.create_function(|_, p: String| Ok(archive::split(&p).map(|(archive, _)| archive)))?)?;
+    host.set("archive_unlock", lua.create_function(|_, (p, password): (String, String)| Ok(archive::unlock(&p, &password)))?)?;
     host.set(
         "stat",
         lua.create_function(|lua, p: String| match vfs::stat(&p) {

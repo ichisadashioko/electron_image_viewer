@@ -35,6 +35,8 @@ function M.new(host, opts)
         index.jobs[job.dir] = nil
         if not job.failed then index.cache[job.dir] = { entries = job.entries, mtime = job.mtime } end
         for _, fn in ipairs(job.on_done) do fn(job) end
+        -- an archive that needs a password: whoever owns the user interface can ask for it
+        if job.locked and opts.on_locked then opts.on_locked(host.archive_of and host.archive_of(job.dir) or job.dir, job) end
     end
 
     --- Pull what the background read has produced so far.
@@ -43,6 +45,7 @@ function M.new(host, opts)
         local result = host.list_dir_poll(job.handle)
         for _, e in ipairs(result.entries) do job.entries[#job.entries + 1] = e end
         if result.failed then job.failed = true end
+        if result.locked then job.locked = true end
         if result.done or result.failed then finish(job) end
         return job
     end

@@ -42,6 +42,11 @@ fn lua_tests() {
     let archives = common::temp_dir("lua_archives");
     common::write_zip(&archives.join("sample.zip"));
     common::write_rar(&archives.join("sample.rar"));
+    // one password per archive: a password that worked is tried on every other archive
+    common::write_zip_encrypted(&archives.join("secret.zip"), "lua-secret-zip");
+    common::write_rar_encrypted(&archives.join("secret.rar"), "lua-secret-rar");
+    common::write_7z_encrypted(&archives.join("secret.7z"), "lua-secret-7z");
+    common::write_zip_encrypted(&archives.join("declined.zip"), "lua-secret-declined");
     std::env::set_var("VIEWER_TEST_ARCHIVES", &archives);
 
     let mut total = 0;

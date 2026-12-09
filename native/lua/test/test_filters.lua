@@ -360,3 +360,76 @@ for _, ext in ipairs({ 'zip', 'rar' }) do
         T.eq(kept, { 'comic.' .. ext })
     end)
 end
+
+
+for _, ext in ipairs({ 'zip', 'rar', '7z' }) do
+    T.test('a password protected ' .. ext .. ' asks for its password', function()
+        local library = make_dir('arch_pw_' .. ext, {})
+        local archive = library .. '/secret.' .. ext
+        copy_fixture('secret.' .. ext, archive)
+
+        local app = App.create(host, { config_dir = root .. '/cfg_arch_pw_' .. ext })
+        app.start({})
+        app.state.locations = { library }
+
+        local function screen()
+            local g = { width = 1280, height = 720, texts = {}, rect = function() end, clip = function() end }
+            g.text = function(_, _, t) g.texts[#g.texts + 1] = t end
+            app.on_draw(g)
+            return table.concat(g.texts, '|')
+        end
+        local function type_text(text)
+            app.on_text(text)
+            app.on_key({ key = 'enter' })
+        end
+
+        -- opening it asks, and what is typed is not shown
+        app.open_path(archive)
+        T.truthy(screen():find('password for secret.' .. ext, 1, true), 'asks')
+        app.on_text('abc')
+        local shown = screen()
+        T.truthy(shown:find('***', 1, true))
+        T.falsy(shown:find('abc', 1, true), 'a password is shown as stars')
+
+        -- a wrong password asks again
+        app.on_key({ key = 'enter' })
+        T.truthy(screen():find('wrong password', 1, true))
+        T.falsy(app.state.showing_path)
+
+        -- the right one opens the archive and shows an image from it
+        type_text('lua-secret-' .. ext)
+        T.falsy(screen():find('password for', 1, true), 'no more questions')
+        T.truthy(app.state.showing_path and app.state.showing_path:find(archive, 1, true), 'shows ' .. tostring(app.state.showing_path))
+    end)
+end
+
+T.test('declining the password prompt leaves the archive alone', function()
+    local library = make_dir('arch_pw_decline', {})
+    local archive = library .. '/declined.zip'
+    copy_fixture('declined.zip', archive)
+    local app = App.create(host, { config_dir = root .. '/cfg_arch_pw_decline' })
+    app.start({})
+    app.state.locations = { library }
+    local function screen()
+        local g = { width = 1280, height = 720, texts = {}, rect = function() end, clip = function() end }
+        g.text = function(_, _, t) g.texts[#g.texts + 1] = t end
+        app.on_draw(g)
+        return table.concat(g.texts, '|')
+    end
+
+    app.open_path(archive)
+    T.truthy(screen():find('password for', 1, true))
+    app.on_key({ key = 'escape' })
+    T.falsy(screen():find('password for', 1, true))
+
+    -- looking at the archive again in the panel does not ask by itself...
+    app.panel.visible = true
+    app.panel.expanded[library] = true
+    T.settle(app.panel)
+    app.panel.rows()
+    T.falsy(screen():find('password for', 1, true))
+
+    -- ...opening it does
+    app.open_path(archive)
+    T.truthy(screen():find('password for', 1, true))
+end)

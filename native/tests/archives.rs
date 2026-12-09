@@ -38,7 +38,7 @@ fn check_archive(archive_path: &str) {
     assert_eq!(names(root), vec!["album/", "cover.png", "notes.txt"], "{archive_path}");
     let album = vfs::archive_children(archive_path, "album").unwrap();
     assert_eq!(names(album), vec!["1.png", "2.png"]);
-    assert!(vfs::archive_children(archive_path, "nope").is_none());
+    assert!(vfs::archive_children(archive_path, "nope").is_err());
 
     // stat inside
     assert!(vfs::stat(&format!("{archive_path}/album")).unwrap().is_dir);
@@ -92,7 +92,54 @@ fn a_changed_archive_is_read_again() {
     writer.start_file("cover.png", zip::write::SimpleFileOptions::default()).unwrap();
     std::io::Write::write_all(&mut writer, &common::png(4, 2, [0, 0, 255])).unwrap();
     writer.finish().unwrap();
-    assert!(vfs::archive_children(&path, "album").is_none());
+    assert!(vfs::archive_children(&path, "album").is_err());
     assert_eq!(names(vfs::archive_children(&path, "").unwrap()), vec!["cover.png"]);
     let _ = fs::remove_dir_all(&dir);
+}
+
+/// Locked until the right password is given; then the password also opens the next archive made
+/// with it, without asking again.
+fn check_password_archive(make: impl Fn(&std::path::Path, &str), ext: &str, password: &str) {
+    let dir = common::temp_dir(&format!("archive_pw_{ext}"));
+    let path = dir.join(format!("secret.{ext}"));
+    make(&path, password);
+    let path = path.to_string_lossy().into_owned();
+
+    assert!(archive::is_locked(&path), "{ext}: nobody gave the password yet");
+    assert_eq!(vfs::archive_children(&path, "").unwrap_err(), vfs::ListError::Locked);
+    assert!(vfs::stat(&format!("{path}/cover.png")).is_none());
+    assert!(vfs::read(&format!("{path}/cover.png")).is_err());
+    // the archive itself still shows up as a (locked) directory
+    assert!(vfs::stat(&path).unwrap().is_dir);
+
+    assert!(!archive::unlock(&path, "not the password"), "{ext}: wrong password");
+    assert!(archive::is_locked(&path));
+
+    assert!(archive::unlock(&path, password), "{ext}: right password");
+    assert_eq!(names(vfs::archive_children(&path, "").unwrap()), vec!["album/", "cover.png", "notes.txt"]);
+    assert_eq!(size_of(&format!("{path}/album/2.png")), (3, 2));
+    assert_eq!(size_of(&format!("{path}/cover.png")), (4, 2));
+
+    // another archive with the same password opens by itself
+    let other = dir.join(format!("other.{ext}"));
+    make(&other, password);
+    let other = other.to_string_lossy().into_owned();
+    assert!(!archive::is_locked(&other), "{ext}: a known password is tried on other archives");
+    assert_eq!(size_of(&format!("{other}/cover.png")), (4, 2));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn encrypted_zip_needs_its_password() {
+    check_password_archive(common::write_zip_encrypted, "zip", "zip-secret");
+}
+
+#[test]
+fn encrypted_7z_needs_its_password() {
+    check_password_archive(common::write_7z_encrypted, "7z", "seven-secret");
+}
+
+#[test]
+fn encrypted_rar_needs_its_password() {
+    check_password_archive(common::write_rar_encrypted, "rar", "rar-secret");
 }

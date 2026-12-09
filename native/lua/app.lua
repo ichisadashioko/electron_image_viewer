@@ -99,9 +99,13 @@ function M.create(host, opts)
     local blacklist
     -- what a directory read leaves out, decided before the read starts: the profile's name filter
     -- and the blacklisted entries of that directory
-    local dirindex = dirindex_lib.new(host, { list_options = function(dir)
-        return { pixiv = profile.name_filter == 'pixiv', exclude = blacklist.names_in(dir) }
-    end })
+    local ask_password -- defined with the prompt below
+    local dirindex = dirindex_lib.new(host, {
+        list_options = function(dir)
+            return { pixiv = profile.name_filter == 'pixiv', exclude = blacklist.names_in(dir) }
+        end,
+        on_locked = function(archive) if ask_password then ask_password(archive) end end,
+    })
     host.mkdir(config_dir)
     local user_settings, settings_errors = settings_lib.load(config_dir)
     for name, value in pairs(user_settings) do state[name] = value end
@@ -209,6 +213,7 @@ function M.create(host, opts)
     --- Open a file (its directory becomes the gallery) or a directory (it becomes a location).
     function app.open_path(target)
         target = path.normalize(target)
+        app.forget_declined(target)
         local info = host.stat(target)
         if info == nil then
             notify('not found: ' .. target)
@@ -286,12 +291,49 @@ function M.create(host, opts)
         prompt = Prompt.new({
             label = options.label,
             numeric = options.numeric,
+            secret = options.secret,
+            on_cancel = options.on_cancel,
             on_submit = function(text)
                 prompt = nil
                 options.on_submit(text)
             end,
         })
         return true
+    end
+
+    -- ---- password protected archives ----
+
+    local declined = {} -- archives the user chose not to unlock (not asked again until they open them)
+
+    --- The user wants this archive (opened or expanded it): asking is fine again.
+    function app.forget_declined(target)
+        local archive = host.archive_of and host.archive_of(target)
+        if archive then declined[archive] = nil end
+    end
+
+    --- Ask for the password of an archive; a right one opens it, a wrong one asks again.
+    function ask_password(archive, wrong)
+        if prompt or declined[archive] then return end
+        local name = path.filename(archive) or archive
+        open_prompt({
+            label = (wrong and 'wrong password - ' or '') .. 'password for ' .. name .. ': ',
+            secret = true,
+            on_cancel = function() declined[archive] = true end,
+            on_submit = function(text)
+                if text == '' then
+                    declined[archive] = true
+                elseif host.archive_unlock(archive, text) then
+                    state.listing_cache = nil
+                    dirindex.invalidate()
+                    panel.refresh()
+                    notify('unlocked ' .. name)
+                    -- it was opened to be viewed: show it (an archive expanded in the panel just lists)
+                    if not panel.expanded[archive] then app.open_first_image_in(archive, archive) end
+                else
+                    ask_password(archive, true)
+                end
+            end,
+        })
     end
 
     local TOGGLEABLE = {

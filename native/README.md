@@ -133,10 +133,17 @@ its first image. Nothing is extracted: `/a/b/c.zip/sub/1.png` is the entry `sub/
 resolves such paths for `host.stat`, `host.list_dir*` and the image loader, `src/archive.rs` reads the formats).
 An archive's entry list is read once and kept until the file changes (8 archives are remembered); a zip stays open for
 random access, an image of a rar or 7z is decompressed on demand, so very large *solid* archives are slower to
-page through. Directories inside an archive are the ones implied by the entry paths. Encrypted archives and archives
-inside archives are not supported (the image just fails to load). The pixiv profile keeps archives, as directories.
+page through. Directories inside an archive are the ones implied by the entry paths. Archives inside archives are not supported. The pixiv profile keeps archives, as directories.
+**Passwords.** Password protected archives of all three formats work (zip: ZipCrypto and AES, rar, 7z AES; the tests cover AES zip, rar5
+data encryption and 7z, archives with encrypted file names are handled but untested). Opening one, or letting navigation reach it, shows a password prompt at the bottom (typed
+characters appear as stars); a wrong password asks again, Esc or an empty answer leaves it alone, and it is not asked
+again until you open or expand that archive yourself. A password that worked is kept in memory (never written to
+disk) and tried on every other archive, so a collection that shares one password asks once. The reading thread
+reports `locked` from `host.list_dir_poll`; `host.archive_unlock(path, password)` tries a password and
+`host.archive_of(path)` names the archive a path is in.
+
 Tests: `tests/archives.rs`; the archives are made by code in `tests/common/mod.rs` (zip and 7z with the crates, rar5
-written by hand since only the proprietary tool can create rar), so no binary files live in the repository.
+written by hand, encryption included, since only the proprietary tool can create rar), so no binary files live in the repository.
 
 ## Smooth image switching
 

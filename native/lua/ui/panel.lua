@@ -389,6 +389,7 @@ function M.new(app, options)
                     panel.expanded[row.path] = nil
                     panel.dirs[row.path] = nil -- free the listing; it is read again on expand
                 else
+                    app.forget_declined(row.path)
                     panel.expanded[row.path] = true
                 end
             elseif path.is_image(row.text) then
