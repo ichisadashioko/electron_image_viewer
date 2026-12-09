@@ -62,6 +62,26 @@ function M.new(store, now)
         return true
     end
 
+    --- Names of the blacklisted entries that sit directly inside `dir` (to leave them out of a read).
+    function bl.names_in(dir)
+        dir = normalize(dir)
+        local out = {}
+        for _, e in ipairs(entries) do
+            local parent, name = e.path:match('^(.*)/([^/]+)$')
+            if parent == dir or (parent == '' and dir == '/') then out[#out + 1] = name end
+        end
+        return out
+    end
+
+    --- The entry added last (the newest time; of equal times, the one stored last), or nil.
+    function bl.latest()
+        local best
+        for _, e in ipairs(entries) do
+            if best == nil or e.added >= best.added then best = e end
+        end
+        return best and { path = best.path, kind = best.kind, added = best.added } or nil
+    end
+
     --- Newest first.
     function bl.list()
         local out = {}

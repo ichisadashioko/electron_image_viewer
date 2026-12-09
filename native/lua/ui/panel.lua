@@ -45,18 +45,27 @@ function M.new(app, options)
     local page_size = options.page_size or windowed.PAGE_SIZE
     local step = options.step or windowed.STEP
 
-    local panel = { visible = false, scroll = 0, expanded = {}, dirs = {}, mouse_x = -1, mouse_y = -1 }
+    local panel = { visible = false, scroll = 0, expanded = {}, dirs = {}, mouse_x = -1, mouse_y = -1, resizing = false }
     local state, host = app.state, app.host
+    if (state.panel_width or 0) > 0 then panel.width = state.panel_width end -- nil: half the window
 
     --- The panel starts below the custom title bar, when there is one.
     local function top() return app.chrome and app.chrome.inset() or 0 end
 
+    local MIN_WIDTH = 160
+    local GRAB = 5 -- pixels around the right edge that start a resize
+
+    local function panel_width(width)
+        local w = panel.width or math.floor(width * 0.5)
+        return math.max(MIN_WIDTH, math.min(w, width - 40))
+    end
+
     local function bounds(width, height)
-        return 0, top(), math.floor(width * 0.5), math.floor(height * 0.6)
+        return 0, top(), panel_width(width), math.floor(height * 0.6)
     end
 
     local function info_of(e)
-        return { filename = e.name, is_dir = e.is_dir, mtime = e.mtime, ctime = e.ctime }
+        return { filename = e.name, is_dir = e.is_dir, mtime = e.mtime, ctime = e.ctime, size = e.size }
     end
 
     --- Row context remembered from the last rows() call, to find where the reader is looking.
@@ -281,6 +290,49 @@ function M.new(app, options)
 
     function panel.on_move(x, y)
         panel.mouse_x, panel.mouse_y = x, y
+        if panel.resizing then
+            local width = host.window_size()
+            panel.width = math.max(MIN_WIDTH, math.min(x, width - 40))
+        end
+    end
+
+    --- A press on the right edge of the panel starts a resize (follow with on_move, finish with end_resize).
+    function panel.begin_resize(x, y, width, height)
+        if not panel.visible then return false end
+        local bx, by, bw, bh = bounds(width, height)
+        if y < by or y >= by + bh or math.abs(x - (bx + bw)) > GRAB then return false end
+        panel.resizing = true
+        return true
+    end
+
+    function panel.end_resize() panel.resizing = false end
+
+    --- Right click: a menu with what can be done with the entry under the mouse.
+    function panel.on_context(ev)
+        local row = last_rows[row_index_at(ev.y - top())]
+        if row == nil or row.kind ~= 'node' then return end
+
+        local name = path.filename(row.path) or row.path
+        local items = {
+            { label = 'Copy name', run = function() app.copy_text(name) end },
+            { label = 'Copy path', run = function() app.copy_text(row.path) end },
+        }
+        local parent = path.parent(row.path)
+        if parent then
+            items[#items + 1] = { label = 'Copy parent path', run = function() app.copy_text(parent) end }
+        end
+        if row.is_dir then
+            items[#items + 1] = { label = 'Open first image', run = function() app.open_first_image_in(row.path, row.root) end }
+        end
+        items[#items + 1] = {
+            label = row.is_dir and 'Blacklist directory' or 'Blacklist image',
+            run = function() app.blacklist_path(row.path, row.is_dir and 'directory' or 'image') end,
+        }
+        if app.blacklist.latest() then
+            items[#items + 1] = { label = 'Restore last blacklisted', run = function() app.commands.execute('blacklist.undo') end }
+        end
+        items[#items + 1] = { label = 'Show blacklist manager', run = function() app.commands.execute('blacklist.manager.toggle') end }
+        app.chrome.open_menu(ev.x, ev.y, items)
     end
 
     function panel.on_wheel(dy, width, height)
@@ -354,6 +406,8 @@ function M.new(app, options)
         if panel.is_loading() then host.request_redraw_after(0.05) end -- keep polling the background reads
 
         g.rect(bx, by, bw, bh, COLOR.background)
+        local near_edge = panel.resizing or (math.abs(panel.mouse_x - (bx + bw)) <= GRAB and panel.mouse_y >= by and panel.mouse_y < by + bh)
+        if near_edge then g.rect(bx + bw - 2, by, 2, bh, COLOR.accent) end -- the grip
         g.clip(bx, by, bw, bh)
 
         local max_chars = math.floor((bw - PADDING * 2) / (8 * TEXT_SCALE))

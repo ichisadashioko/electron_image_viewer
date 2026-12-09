@@ -33,7 +33,7 @@ function M.new(app)
     end
 
     local function bar_visible()
-        return custom_titlebar() or (host.is_fullscreen() and (chrome.reveal or chrome.menu ~= nil))
+        return custom_titlebar() or (host.is_fullscreen() and (chrome.reveal or (chrome.menu ~= nil and chrome.menu.from_bar)))
     end
 
     local function bar_text()
@@ -91,14 +91,22 @@ function M.new(app)
 
     -- ---- the context menu ----
 
-    local MENU_ITEMS = {
-        { label = 'Copy image path', command = 'path.copy_image' },
-        { label = 'Copy directory path', command = 'path.copy_parent' },
+    --- The menu of the path bar.
+    local BAR_ITEMS = {
+        { label = 'Copy image path', run = function() app.commands.execute('path.copy_image') end },
+        { label = 'Copy directory path', run = function() app.commands.execute('path.copy_parent') end },
     }
 
+    --- Show a context menu at (x, y). items: array of { label, run = function }.
+    function chrome.open_menu(x, y, items, from_bar)
+        chrome.menu = { x = x, y = y, items = items, from_bar = from_bar }
+    end
+
     local function menu_rect(width, height)
-        local w = 8 * TEXT * 20 + 16
-        local h = #MENU_ITEMS * MENU_ROW
+        local longest = 0
+        for _, item in ipairs(chrome.menu.items) do longest = math.max(longest, #item.label) end
+        local w = 8 * TEXT * longest + 16
+        local h = #chrome.menu.items * MENU_ROW
         local x = math.max(0, math.min(chrome.menu.x, width - w))
         local y = math.max(0, math.min(chrome.menu.y, height - h))
         return { x = x, y = y, w = w, h = h }
@@ -118,9 +126,9 @@ function M.new(app)
         if chrome.menu then
             local rect = menu_rect(width, height)
             if ev.button == 'left' and inside(ev.x, ev.y, rect) then
-                local item = MENU_ITEMS[math.floor((ev.y - rect.y) / MENU_ROW) + 1]
+                local item = chrome.menu.items[math.floor((ev.y - rect.y) / MENU_ROW) + 1]
                 chrome.menu = nil
-                if item then app.commands.execute(item.command) end
+                if item then item.run() end
             else
                 chrome.menu = nil
             end
@@ -137,7 +145,7 @@ function M.new(app)
 
         if bar_visible() and ev.y < BAR_H then
             if ev.button == 'right' then
-                chrome.menu = { x = ev.x, y = ev.y }
+                chrome.open_menu(ev.x, ev.y, BAR_ITEMS, true)
                 return true
             end
             if ev.button ~= 'left' then return true end
@@ -257,7 +265,7 @@ function M.new(app)
         if not chrome.menu then return end
         local rect = menu_rect(g.width, g.height)
         g.rect(rect.x, rect.y, rect.w, rect.h, COLOR.menu)
-        for i, item in ipairs(MENU_ITEMS) do
+        for i, item in ipairs(chrome.menu.items) do
             local y = rect.y + (i - 1) * MENU_ROW
             if inside(chrome.mouse_x, chrome.mouse_y, { x = rect.x, y = y, w = rect.w, h = MENU_ROW }) then
                 g.rect(rect.x, y, rect.w, MENU_ROW, COLOR.hover)

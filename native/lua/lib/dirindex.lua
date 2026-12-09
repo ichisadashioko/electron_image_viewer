@@ -61,7 +61,7 @@ function M.new(host, opts)
             return job
         end
         job = { dir = dir, entries = {}, done = false, failed = false, mtime = mtime_of(dir), on_done = {}, paused = false }
-        job.handle = host.list_dir_start(dir)
+        job.handle = host.list_dir_start(dir, opts.list_options and opts.list_options(dir) or nil)
         index.jobs[dir] = job
         return job
     end

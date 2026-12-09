@@ -145,8 +145,93 @@ local function by_pixiv_group(field)
     end
 end
 
+local function extension_of(name)
+    local dot = name:match('^.*()%.')
+    if dot == nil or dot == 1 then return '' end
+    return name:sub(dot + 1):lower()
+end
+
+local function base_of(name)
+    local dot = name:match('^.*()%.')
+    if dot == nil or dot == 1 then return name end
+    return name:sub(1, dot - 1)
+end
+
+--- Smallest file first; directories (no size) keep their place in front.
+local function by_filesize(infos)
+    return sort_by_key(infos, function(fi) return fi.is_dir and -1 or (fi.size or 0) end)
+end
+
+--- Files with the same extension (case ignored) sit together, extensions in alphabetical order
+--- (no extension first), by name inside a group.
+local function by_extension_group(infos)
+    return sort_by_key(infos, function(fi) return { extension_of(fi.filename), fi.filename } end, function(a, b)
+        local c = compare(a[1], b[1])
+        if c ~= 0 then return c end
+        return compare(a[2], b[2])
+    end)
+end
+
+--- Names made of digits only (extension ignored) by value; every other name after them, by name.
+local function by_number(infos)
+    return sort_by_key(infos, function(fi)
+        local base = base_of(fi.filename)
+        if base:match('^%d+$') then return { 0, tonumber(base), '' } end
+        return { 1, 0, fi.filename }
+    end, function(a, b)
+        local c = compare(a[1], b[1])
+        if c ~= 0 then return c end
+        c = compare(a[2], b[2])
+        if c ~= 0 then return c end
+        return compare(a[3], b[3])
+    end)
+end
+
+local TYPE_ALIASES = { jpeg = 'jpg', tif = 'tiff' }
+
+--- Directories first, then one group per image format (jpg/jpeg and tif/tiff count as one),
+--- by name inside a group.
+local function by_file_type_group(infos)
+    return sort_by_key(infos, function(fi)
+        if fi.is_dir then return { '', fi.filename } end
+        local ext = extension_of(fi.filename)
+        return { TYPE_ALIASES[ext] or ext, fi.filename }
+    end, function(a, b)
+        local c = compare(a[1], b[1])
+        if c ~= 0 then return c end
+        return compare(a[2], b[2])
+    end)
+end
+
+--- Pixiv pages grouped by gallery id (a number), pages in order; other files last.
+local function by_pixiv_group_id(infos)
+    local pixiv, others = {}, {}
+    for _, info in ipairs(infos) do
+        local id, page = parse_pixiv(info.filename)
+        if id then
+            pixiv[#pixiv + 1] = { id = tonumber(id), page = page, info = info }
+        else
+            others[#others + 1] = info
+        end
+    end
+    pixiv = stable_sort(pixiv, function(a, b)
+        local c = compare(a.id, b.id)
+        if c ~= 0 then return c end
+        return compare(a.page, b.page)
+    end)
+    local out = {}
+    for _, e in ipairs(pixiv) do out[#out + 1] = e.info end
+    for _, info in ipairs(others) do out[#out + 1] = info end
+    return out
+end
+
 local SORTERS = {
     SORTING_METHOD_FILENAME = by_basename,
+    SORTING_METHOD_FILESIZE = by_filesize,
+    SORTING_METHOD_GROUP_BY_EXTENSION_AND_SORT_BY_FILENAME = by_extension_group,
+    SORTING_METHOD_IGNORE_EXTENSION_AND_SORT_BY_NUMBER = by_number,
+    SORTING_METHOD_GROUP_BY_FILE_TYPE_AND_SORT_BY_FILENAME = by_file_type_group,
+    SORTING_METHOD_PIXIV_GROUP_SORT_BY_GROUP_ID = by_pixiv_group_id,
     SORTING_METHOD_CREATION_TIME = by_time('ctime'),
     SORTING_METHOD_MODIFICATION_TIME = by_time('mtime'),
     SORTING_METHOD_IGNORE_EXTENSION_AND_SORT_BY_BASENAME = by_basename,
@@ -156,8 +241,8 @@ local SORTERS = {
     SORTING_METHOD_BY_INT_GROUPS = by_int_groups,
 }
 
---- Sorted copy of `infos`. NONE and not-yet-implemented methods keep the input order
---- (the host lists directories by name, so that is name order).
+--- Sorted copy of `infos`. NONE (and a method this build does not know, e.g. from an old session or
+--- sort memory file) keeps the input order.
 function M.sort(infos, method)
     local sorter = SORTERS[method]
     if #infos < 2 or sorter == nil then

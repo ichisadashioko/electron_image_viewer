@@ -13,6 +13,7 @@ M.PROFILES = {
             'SORTING_METHOD_PIXIV_GROUP_SORT_BY_CTIME',
         },
         default_sorting_method = 'SORTING_METHOD_PIXIV_GROUP_SORT_BY_MTIME',
+        name_filter = 'pixiv', -- only <id>_p<page>.<ext> files are read at all (directories stay)
     },
 }
 

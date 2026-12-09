@@ -105,6 +105,26 @@ walks directories; the app, the side panel and the first-image lookup all use it
 `lib/navigator.lua` holds every way of moving (next/previous, skip, directory jumps, first/last, history, first
 image of a directory); `ui/chrome.lua` draws everything around the image.
 
+## Filtering before the read, panel resize and menu
+
+- **Reads leave entries out up front.** `host.list_dir_start(dir, { pixiv = true, exclude = { names } })`: the
+  reading thread skips what is not wanted before it even asks the file system about the entry, so the Lua side only
+  ever receives what matters. The `pixiv` profile keeps only `<id>_p<page>.<ext>` files (directories stay, they are
+  navigated into); the blacklisted entries of that directory are always excluded by name. Changing the blacklist
+  invalidates the cached listings.
+- **Sorting methods**: all fourteen are implemented. Besides the ones from the Electron app: `filesize` (smallest
+  first, directories in front), `group by extension` (extension groups in alphabetical order, no extension first, by
+  name inside), `by number` (names that are only digits, by value; the rest after them), `group by file type`
+  (directories, then one group per format with jpg/jpeg and tif/tiff merged) and `pixiv group by id` (galleries by
+  numeric id, pages in order, other files last). An unknown method in an old session or sort memory falls back to
+  the current choice.
+- **Side panel**: drag its right edge to resize (kept across `app.reload` and new windows; `panel_width` in
+  `settings.txt` sets the starting width). Right click an entry for copy name / path / parent path, blacklist
+  image or directory, restore the last blacklisted entry, show the blacklist manager (directories also: open first
+  image).
+- **Undo a blacklist**: `ctrl+shift+z` (`blacklist.undo`) restores the entry blacklisted last and shows it (a
+  directory opens at its first image); repeat to go further back.
+
 ## Smooth image switching
 
 Decoding and scaling both happen off the UI thread. Workers decode the images around the one on screen

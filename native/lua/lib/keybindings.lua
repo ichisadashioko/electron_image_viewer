@@ -18,6 +18,7 @@ M.DEFAULT_KEYBINDINGS = {
     { key = 'shift+end', command = 'nav.last' },
     { key = 'shift+delete', command = 'image.blacklist' },
     { key = 'shift+enter delete', command = 'directory.blacklist' },
+    { key = 'ctrl+shift+z', command = 'blacklist.undo' },
     { key = 'b', command = 'blacklist.manager.toggle' },
     { key = 'e', command = 'nav.end_action.toggle' },
     { key = 'shift+c', command = 'path.copy_image' },

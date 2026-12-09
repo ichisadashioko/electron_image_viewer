@@ -22,7 +22,7 @@ function M.new(deps)
             if e.is_dir or path.is_image(e.name) then
                 local full = path.join(dir, e.name)
                 if not blacklist.has(full) then
-                    infos[#infos + 1] = { filename = e.name, filepath = full, is_dir = e.is_dir, mtime = e.mtime, ctime = e.ctime }
+                    infos[#infos + 1] = { filename = e.name, filepath = full, is_dir = e.is_dir, mtime = e.mtime, ctime = e.ctime, size = e.size }
                 end
             end
         end

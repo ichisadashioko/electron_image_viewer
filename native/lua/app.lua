@@ -96,18 +96,27 @@ function M.create(host, opts)
 
     -- ---- persistent data ----
 
-    local dirindex = dirindex_lib.new(host)
+    local blacklist
+    -- what a directory read leaves out, decided before the read starts: the profile's name filter
+    -- and the blacklisted entries of that directory
+    local dirindex = dirindex_lib.new(host, { list_options = function(dir)
+        return { pixiv = profile.name_filter == 'pixiv', exclude = blacklist.names_in(dir) }
+    end })
     host.mkdir(config_dir)
     local user_settings, settings_errors = settings_lib.load(config_dir)
     for name, value in pairs(user_settings) do state[name] = value end
     for _, message in ipairs(settings_errors) do io.stderr:write(message, '\n') end
-    local blacklist = blacklist_lib.new(user_files.blacklist_store(config_dir .. '/blacklist.tsv', host))
+    blacklist = blacklist_lib.new(user_files.blacklist_store(config_dir .. '/blacklist.tsv', host))
     local sort_memory = sort_memory_lib.new(user_files.sort_memory_store(config_dir .. '/sort_memory.tsv', host))
     app.dirindex, app.blacklist, app.sort_memory = dirindex, blacklist, sort_memory
 
     --- The sorting method used inside `dir`: a remembered one, else the global choice.
+    local known_methods = {}
+    for _, method in ipairs(app.sort_methods) do known_methods[method] = true end
     local function effective_method(dir)
-        return (dir and sort_memory.lookup(dir)) or state.sorting_method
+        local remembered = dir and sort_memory.lookup(dir)
+        if remembered and known_methods[remembered] then return remembered end
+        return state.sorting_method
     end
     app.effective_method = effective_method
 
@@ -377,6 +386,33 @@ function M.create(host, opts)
         return moved or show_or_clear(nil)
     end })
 
+    --- Blacklist any listed entry (the side panel menu), moving off it when it is what is showing.
+    function app.blacklist_path(target, kind)
+        if state.showing_path ~= nil then
+            if target == state.showing_path then return app.commands.execute('image.blacklist') end
+            if kind == 'directory' and target == state.showing_parent then return app.commands.execute('directory.blacklist') end
+        end
+        blacklist.add(target, kind)
+        after_blacklist()
+        if state.showing_path ~= nil and blacklist.has(state.showing_path) then show_or_clear(nil) end
+        end_indicator.message('Blacklisted ' .. target)
+        return true
+    end
+
+    --- Bring back the entry that was blacklisted last (repeat to go further back) and show it.
+    register('blacklist.undo', { title = 'Restore the most recently blacklisted entry', run = function()
+        local last = blacklist.latest()
+        if last == nil then
+            end_indicator.message('Nothing blacklisted')
+            return false
+        end
+        blacklist.remove(last.path)
+        after_blacklist()
+        end_indicator.message('Restored ' .. last.path)
+        if last.kind == 'image' then return show(last.path, path.parent(last.path)) end
+        return app.open_first_image_in(last.path, last.path)
+    end })
+
     blacklist_view = BlacklistView.new({ blacklist = blacklist, on_restore = after_blacklist })
     local function sync_manager_flag() state.blacklist_manager_open = blacklist_view.open end
     register('blacklist.manager.toggle', { title = 'Show/hide the blacklist manager', run = function() blacklist_view.toggle() sync_manager_flag() return true end })
@@ -384,16 +420,21 @@ function M.create(host, opts)
 
     -- ---- copying paths ----
 
-    --- Copy the path of the image that is showing (or of its directory) to the clipboard.
-    local function copy_path(parent)
-        if state.showing_path == nil then return false end
-        local text = parent and state.showing_parent or state.showing_path
+    --- Put text on the clipboard and say so.
+    local function copy_text(text)
         if not host.copy_text(text) then
             notify('could not access the clipboard')
             return false
         end
         end_indicator.message('Copied ' .. text)
         return true
+    end
+    app.copy_text = copy_text
+
+    --- Copy the path of the image that is showing (or of its directory) to the clipboard.
+    local function copy_path(parent)
+        if state.showing_path == nil then return false end
+        return copy_text(parent and state.showing_parent or state.showing_path)
     end
     register('path.copy_image', { title = 'Copy the path of the current image', run = function() return copy_path(false) end })
     register('path.copy_parent', { title = "Copy the path of the current image's directory", run = function() return copy_path(true) end })
@@ -478,7 +519,10 @@ function M.create(host, opts)
 
     --- A key or mouse button was released: a hold at the end of the directory is cancelled.
     function app.on_key_up() end_indicator.release() end
-    function app.on_mouse_up() end_indicator.release() end
+    function app.on_mouse_up()
+        end_indicator.release()
+        panel.end_resize()
+    end
 
     function app.on_text(text)
         if prompt then prompt.on_text(text) end
@@ -496,8 +540,10 @@ function M.create(host, opts)
             return
         end
         if chrome.on_mouse(ev, width, height) then return end
+        if ev.button == 'left' and panel.begin_resize(ev.x, ev.y, width, height) then return end
         if panel.contains(ev.x, ev.y, width, height) then
-            if ev.button == 'left' then panel.on_click(ev) end
+            if ev.button == 'left' then panel.on_click(ev)
+            elseif ev.button == 'right' then panel.on_context(ev) end
             return
         end
 
@@ -591,7 +637,7 @@ function M.create(host, opts)
             use_next_image2_fallback = state.use_next_image2_fallback, cache_file_listing = state.cache_file_listing,
             invert = state.invert, sorting_method = state.sorting_method, skip_count = state.skip_count,
             show_progress = state.show_progress, floating_buttons = state.floating_buttons,
-            panel_visible = panel.visible, panel_expanded = panel.expanded_list(), panel_scroll = panel.scroll,
+            panel_width = panel.width, panel_visible = panel.visible, panel_expanded = panel.expanded_list(), panel_scroll = panel.scroll,
         })
     end
 
@@ -602,8 +648,10 @@ function M.create(host, opts)
             'use_next_image2_fallback', 'cache_file_listing', 'invert', 'sorting_method', 'skip_count', 'locations', 'show_progress', 'floating_buttons' }) do
             if saved[key] ~= nil then state[key] = saved[key] end
         end
+        if not known_methods[state.sorting_method] then state.sorting_method = profile.default_sorting_method end
         host.set_invert(state.invert)
         panel.visible = saved.panel_visible and true or false
+        panel.width = tonumber(saved.panel_width)
         panel.restore(saved.panel_expanded, saved.panel_scroll)
         if saved.showing_path then show(saved.showing_path, saved.gallery_root) end
         return true

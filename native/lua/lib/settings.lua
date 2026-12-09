@@ -36,11 +36,12 @@ M.SPEC = {
     progress_edge = { default = 'bottom', parse = function(t) return EDGES[t] and t or nil end, comment = 'top, bottom, left or right (left/right fill downwards)' },
     progress_color = { default = 0x00FF00FF, parse = M.parse_color, comment = 'colour of the progress line, #rgb or #rrggbb' },
     progress_thickness = { default = 2, parse = function(t) local n = tonumber(t) return n and n >= 1 and n <= 20 and math.floor(n) or nil end, comment = 'thickness in pixels' },
+    panel_width = { default = 0, parse = function(t) local n = tonumber(t) return n and n >= 0 and math.floor(n) or nil end, comment = 'width of the side panel in pixels, 0 for half the window (drag its right edge to resize)' },
     floating_buttons = { default = true, parse = parse_bool, comment = 'previous/next directory, skip and panel buttons that appear when the mouse is near' },
 }
 
-local ORDER = { 'show_progress', 'progress_edge', 'progress_color', 'progress_thickness', 'floating_buttons' }
-local DEFAULT_TEXT = { show_progress = 'false', progress_edge = 'bottom', progress_color = '#0f0', progress_thickness = '2', floating_buttons = 'true' }
+local ORDER = { 'show_progress', 'progress_edge', 'progress_color', 'progress_thickness', 'floating_buttons', 'panel_width' }
+local DEFAULT_TEXT = { show_progress = 'false', progress_edge = 'bottom', progress_color = '#0f0', progress_thickness = '2', floating_buttons = 'true', panel_width = '0' }
 
 function M.defaults()
     local out = {}

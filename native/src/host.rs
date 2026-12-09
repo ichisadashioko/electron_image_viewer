@@ -134,7 +134,28 @@ pub enum ListMsg {
 const LIST_CHUNK: usize = 500;
 
 /// Read a directory on a thread, in arrival order, `LIST_CHUNK` entries at a time.
-fn start_listing(dir: String) -> Listing {
+/// What a directory read leaves out before it even looks at the entries' metadata, so the
+/// results (and the work) stay as small as possible.
+#[derive(Default, Clone)]
+pub struct ListFilter {
+    /// Keep only files named `<id>_p<page>.<ext>` (directories are kept: they are navigated into).
+    pub pixiv: bool,
+    /// Names in this directory that are never wanted (the blacklist).
+    pub exclude: std::collections::HashSet<String>,
+}
+
+/// `<digits>_p<digits>.<extension>`
+pub fn is_pixiv_name(name: &str) -> bool {
+    let Some((stem, ext)) = name.rsplit_once('.') else { return false };
+    if ext.is_empty() || ext.contains('.') {
+        return false;
+    }
+    let Some((id, page)) = stem.split_once("_p") else { return false };
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    digits(id) && digits(page)
+}
+
+fn start_listing(dir: String, filter: ListFilter) -> Listing {
     use std::sync::atomic::Ordering;
     let (tx, rx) = mpsc::channel();
     let control = std::sync::Arc::new(ListControl::default());
@@ -154,8 +175,19 @@ fn start_listing(dir: String) -> Listing {
             if thread_control.cancelled.load(Ordering::Relaxed) {
                 return;
             }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if filter.exclude.contains(&name) {
+                continue;
+            }
+            // a plain file that is not named like a pixiv page is left out without even a stat
+            if filter.pixiv && entry.file_type().is_ok_and(|t| t.is_file()) && !is_pixiv_name(&name) {
+                continue;
+            }
             let Ok(meta) = fs::metadata(entry.path()) else { continue }; // follows symlinks
-            chunk.push((entry.file_name().to_string_lossy().into_owned(), meta));
+            if filter.pixiv && meta.is_file() && !is_pixiv_name(&name) {
+                continue; // a link to a file
+            }
+            chunk.push((name, meta));
             if chunk.len() >= LIST_CHUNK {
                 if tx.send(ListMsg::Chunk(std::mem::take(&mut chunk))).is_err() {
                     return; // cancelled: the receiver is gone
@@ -258,11 +290,20 @@ pub fn install(lua: &Lua, state: Shared, args: &Args) -> LuaResult<()> {
     let s = state.clone();
     host.set(
         "list_dir_start",
-        lua.create_function(move |_, dir: String| {
+        lua.create_function(move |_, (dir, options): (String, Option<Table>)| {
+            let mut filter = ListFilter::default();
+            if let Some(options) = options {
+                filter.pixiv = options.get::<Option<bool>>("pixiv")?.unwrap_or(false);
+                if let Some(names) = options.get::<Option<Table>>("exclude")? {
+                    for name in names.sequence_values::<String>() {
+                        filter.exclude.insert(name?);
+                    }
+                }
+            }
             let mut st = s.borrow_mut();
             let id = st.next_listing;
             st.next_listing += 1;
-            st.listings.insert(id, start_listing(dir));
+            st.listings.insert(id, start_listing(dir, filter));
             Ok(id)
         })?,
     )?;
@@ -516,4 +557,18 @@ pub fn run_main(lua: &Lua, lua_dir: &Path) -> LuaResult<()> {
 /// the system's is kept unless VIEWER_CUSTOM_TITLEBAR is set (handy for trying it out).
 pub fn use_custom_titlebar() -> bool {
     cfg!(windows) || std::env::var_os("VIEWER_CUSTOM_TITLEBAR").is_some()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_pixiv_name;
+
+    #[test]
+    fn pixiv_names() {
+        assert!(is_pixiv_name("12345_p0.png"));
+        assert!(is_pixiv_name("1_p12.jpg"));
+        for bad in ["12345.png", "abc_p0.png", "12345_p.png", "12345_p0", "12345_p0.", "12345_p0.tar.gz", "_p0.png", "12345_px.png", "12345_p0_p1.png"] {
+            assert!(!is_pixiv_name(bad), "{bad}");
+        }
+    }
 }
