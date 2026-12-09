@@ -5,7 +5,6 @@
 -- the "more above/below" row at the edge of its window, the window slides by `step` entries.
 -- Listings are read once per expansion and dropped when the directory is collapsed.
 local path = require('lib.path')
-local sorting = require('lib.sorting')
 local windowed = require('lib.windowed')
 
 local M = {}
@@ -20,6 +19,8 @@ local TOGGLES = {
     'double_page_event_step_single',
     'use_next_image2_fallback',
     'cache_file_listing',
+    'show_progress',
+    'floating_buttons',
 }
 
 --- Cut `s` to at most `max_chars` UTF-8 characters, marking the cut with "~".
@@ -47,8 +48,11 @@ function M.new(app, options)
     local panel = { visible = false, scroll = 0, expanded = {}, dirs = {}, mouse_x = -1, mouse_y = -1 }
     local state, host = app.state, app.host
 
+    --- The panel starts below the custom title bar, when there is one.
+    local function top() return app.chrome and app.chrome.inset() or 0 end
+
     local function bounds(width, height)
-        return 0, 0, math.floor(width * 0.5), math.floor(height * 0.6)
+        return 0, top(), math.floor(width * 0.5), math.floor(height * 0.6)
     end
 
     local function info_of(e)
@@ -99,7 +103,7 @@ function M.new(app, options)
             local anchor = view_anchor(dir, d)
             -- by name first (what readdir gives), so methods with ties stay deterministic
             table.sort(d.children, function(x, y) return x.filename < y.filename end)
-            d.children = sorting.sort(d.children, app.effective_method(dir))
+            d.children = app.library.sort(dir, d.children)
             d.offset = 0
             if anchor then
                 for k, child in ipairs(d.children) do
@@ -184,6 +188,12 @@ function M.new(app, options)
         for _, key in ipairs(TOGGLES) do
             rows[#rows + 1] = { kind = 'toggle', key = key, text = (state[key] and '[x] ' or '[ ] ') .. key, on = state[key] }
         end
+
+        rows[#rows + 1] = { kind = 'heading', text = '-- jumping --' }
+        local count = state.skip_count
+        rows[#rows + 1] = { kind = 'command', command = 'nav.skip_count.set', text = 'skip count: ' .. (count or 'not set') .. ' (click to type, s)' }
+        rows[#rows + 1] = { kind = 'command', command = 'nav.skip_previous', text = '<< skip back ' .. (count or '?') .. ' (pageup)' }
+        rows[#rows + 1] = { kind = 'command', command = 'nav.skip_next', text = '>> skip forward ' .. (count or '?') .. ' (pagedown)' }
 
         rows[#rows + 1] = { kind = 'heading', text = '-- sorting (o: next) --' }
         for _, method in ipairs(app.sort_methods) do
@@ -307,12 +317,14 @@ function M.new(app, options)
     --- @param ev table { x, y, shift }
     function panel.on_click(ev)
         local rows = panel.rows()
-        local idx = row_index_at(ev.y)
+        local idx = row_index_at(ev.y - top())
         local row = rows[idx]
         if row == nil then return end
 
         if row.kind == 'toggle' then
             app.commands.execute('state.toggle', row.key)
+        elseif row.kind == 'command' then
+            app.commands.execute(row.command)
         elseif row.kind == 'sort' then
             app.commands.execute('sort.set', row.method)
         elseif row.kind == 'more' then

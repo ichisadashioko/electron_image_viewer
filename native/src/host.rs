@@ -31,6 +31,12 @@ pub struct HostState {
     pub invert: bool,
     pub title: Option<String>,
     pub toggle_fullscreen: bool,
+    /// Whether the window is full screen (kept up to date by the window loop).
+    pub fullscreen: bool,
+    /// Height in pixels of the strip at the top that the scripts draw themselves (custom title bar).
+    pub top_inset: u32,
+    /// A window operation Lua asked for: minimize, toggle_maximize, drag, resize_<edge>.
+    pub window_command: Option<String>,
     pub quit: bool,
     /// Some(snapshot) when Lua asked for a new window; the snapshot is passed on ("" for none).
     pub spawn_window: Option<String>,
@@ -59,6 +65,9 @@ impl HostState {
             invert: false,
             title: None,
             toggle_fullscreen: false,
+            fullscreen: false,
+            top_inset: 0,
+            window_command: None,
             quit: false,
             spawn_window: None,
             cursor_visible: None,
@@ -409,6 +418,13 @@ pub fn install(lua: &Lua, state: Shared, args: &Args) -> LuaResult<()> {
     let s = state.clone();
     host.set("toggle_fullscreen", lua.create_function(move |_, ()| { s.borrow_mut().toggle_fullscreen = true; Ok(()) })?)?;
     let s = state.clone();
+    host.set("is_fullscreen", lua.create_function(move |_, ()| Ok(s.borrow().fullscreen))?)?;
+    let s = state.clone();
+    host.set("set_top_inset", lua.create_function(move |_, pixels: u32| { s.borrow_mut().top_inset = pixels; Ok(()) })?)?;
+    let s = state.clone();
+    host.set("window_command", lua.create_function(move |_, name: String| { s.borrow_mut().window_command = Some(name); Ok(()) })?)?;
+    host.set("custom_titlebar", use_custom_titlebar())?;
+    let s = state.clone();
     host.set("quit", lua.create_function(move |_, ()| { s.borrow_mut().quit = true; Ok(()) })?)?;
     let s = state.clone();
     host.set(
@@ -494,4 +510,10 @@ pub fn run_main(lua: &Lua, lua_dir: &Path) -> LuaResult<()> {
     let file = lua_dir.join("main.lua");
     let source = fs::read_to_string(&file).map_err(mlua::Error::external)?;
     lua.load(source).set_name(format!("@{}", file.display())).exec()
+}
+
+/// Windows draws its own title bar (so it can offer a context menu to copy the path); elsewhere
+/// the system's is kept unless VIEWER_CUSTOM_TITLEBAR is set (handy for trying it out).
+pub fn use_custom_titlebar() -> bool {
+    cfg!(windows) || std::env::var_os("VIEWER_CUSTOM_TITLEBAR").is_some()
 }

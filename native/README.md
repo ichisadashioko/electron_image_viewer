@@ -80,6 +80,31 @@ tables: columns separated by a tab or two or more spaces, `#` comments. Old `.js
 The end-of-directory hold also works with a held mouse click (`on_mouse_up`). `shift+c` / `shift+enter c`
 copy the image / directory path through `host.copy_text` (the system clipboard API via the `arboard` crate). There is no title bar menu: winit does not report right clicks on the window frame.
 
+## Mouse, progress line, title bar, settings
+
+- **Floating buttons** (like the Electron app's): hover near the bottom-left / bottom-right corner for `P1`/`P2`/`S-`
+  and `N1`/`N2`/`S+` (previous/next directory, previous/next image crossing directories, skip by the skip count),
+  and near the top-left for `panel` while the side panel is hidden. Toggle: `view.floating_buttons.toggle`.
+- **Skip / jump**: `PageUp`/`PageDown` skip by the skip count, `s` sets it; the side panel has a "jumping" section
+  with the same commands.
+- **Progress line**: `p` (`view.progress.toggle`) shows a thin line for how far through the directory you are.
+  Edge, colour and thickness come from `settings.txt` (below); with right-to-left double pages it grows from the right.
+- **Full screen**: move the mouse to the top edge to reveal the current path (and `index/total`).
+- **Windows**: the window has no system title bar; the app draws its own (title, minimize/maximize/close, drag,
+  double click to maximize, resize at the borders). Right-click the bar (or the full screen path bar) for
+  "Copy image path" / "Copy directory path". Elsewhere set `VIEWER_CUSTOM_TITLEBAR=1` to try it.
+  (Written without a Windows machine to run it on: please report problems.)
+- **`user_data/settings.txt`** (created on first start, plain text, `name<TAB>value`):
+  `show_progress`, `progress_edge` (top/bottom/left/right), `progress_color` (`#0f0`), `progress_thickness`,
+  `floating_buttons`. Toggles made while running are not written back.
+
+## Code layout
+
+`lib/library.lua` is the single place that lists, filters (images, sub directories, minus the blacklist), sorts and
+walks directories; the app, the side panel and the first-image lookup all use it (on top of the shared `dirindex`).
+`lib/navigator.lua` holds every way of moving (next/previous, skip, directory jumps, first/last, history, first
+image of a directory); `ui/chrome.lua` draws everything around the image.
+
 ## Smooth image switching
 
 Decoding and scaling both happen off the UI thread. Workers decode the images around the one on screen

@@ -129,7 +129,7 @@ impl App {
 
     /// Act on the requests the scripts made during the last callback.
     fn apply_requests(&mut self, event_loop: &ActiveEventLoop) {
-        let (title, fullscreen, quit, spawn, reload, cursor_visible) = {
+        let (title, fullscreen, quit, spawn, reload, cursor_visible, window_command) = {
             let mut st = self.state.borrow_mut();
             (
                 st.title.take(),
@@ -138,6 +138,7 @@ impl App {
                 st.spawn_window.take(),
                 st.reload.take(),
                 st.cursor_visible.take(),
+                st.window_command.take(),
             )
         };
 
@@ -151,6 +152,10 @@ impl App {
             if fullscreen {
                 let next = if window.fullscreen().is_some() { None } else { Some(Fullscreen::Borderless(None)) };
                 window.set_fullscreen(next);
+            }
+            self.state.borrow_mut().fullscreen = window.fullscreen().is_some();
+            if let Some(command) = window_command {
+                run_window_command(window, &command);
             }
         }
 
@@ -203,7 +208,10 @@ impl App {
             let st = self.state.borrow();
             (st.view.clone(), st.invert, st.loader.clone())
         };
-        let report = self.renderer.compose(&loader, &view, invert, &mut buffer, width, height);
+        // the strip at the top (custom title bar) is drawn by the scripts; the image gets the rest
+        let top = (self.state.borrow().top_inset as usize).min(height.saturating_sub(1));
+        buffer[..top * width].fill(0);
+        let report = self.renderer.compose(&loader, &view, invert, &mut buffer[top * width..], width, height - top);
 
         let mut notes: Vec<DrawOp> = Vec::new();
         if report.loading {
@@ -242,7 +250,10 @@ impl ApplicationHandler<UserEvent> for App {
             return;
         }
 
-        let attributes = Window::default_attributes().with_title("viewer").with_inner_size(LogicalSize::new(1280.0, 800.0));
+        let attributes = Window::default_attributes()
+            .with_title("viewer")
+            .with_decorations(!viewer::host::use_custom_titlebar())
+            .with_inner_size(LogicalSize::new(1280.0, 800.0));
         let window = Arc::new(event_loop.create_window(attributes).expect("create window"));
         let context = Context::new(window.clone()).expect("softbuffer context");
         self.surface = Some(Surface::new(&context, window.clone()).expect("softbuffer surface"));
@@ -402,4 +413,30 @@ fn main() {
     };
 
     event_loop.run_app(&mut app).expect("event loop");
+}
+
+/// Window operations the scripts ask for (custom title bar): minimize, maximize, drag, resize.
+fn run_window_command(window: &Window, command: &str) {
+    use winit::window::ResizeDirection as D;
+    match command {
+        "minimize" => window.set_minimized(true),
+        "toggle_maximize" => window.set_maximized(!window.is_maximized()),
+        "drag" => {
+            let _ = window.drag_window();
+        }
+        other => {
+            let direction = match other.strip_prefix("resize_") {
+                Some("n") => D::North,
+                Some("s") => D::South,
+                Some("e") => D::East,
+                Some("w") => D::West,
+                Some("ne") => D::NorthEast,
+                Some("nw") => D::NorthWest,
+                Some("se") => D::SouthEast,
+                Some("sw") => D::SouthWest,
+                _ => return,
+            };
+            let _ = window.drag_resize_window(direction);
+        }
+    }
 }

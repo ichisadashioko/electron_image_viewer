@@ -33,6 +33,7 @@ M.DEFAULT_KEYBINDINGS = {
     { key = 'a', command = 'location.add' },
     { key = 'o', command = 'sort.cycle' },
     { key = 'f', command = 'view.fullscreen.toggle' },
+    { key = 'p', command = 'view.progress.toggle' },
     { key = 'i', command = 'view.invert.toggle' },
     { key = 'd', command = 'view.double_page.toggle' },
     { key = 'm', command = 'view.double_page.manga_mode.toggle' },

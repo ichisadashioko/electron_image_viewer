@@ -79,11 +79,12 @@ function M.new(host, opts)
     end
 
     --- The complete entries when they are known or small enough to read at once, else nil.
-    function index.quick(dir)
+    --- `seconds` is how long to wait for it (default: a few milliseconds).
+    function index.quick(dir, seconds)
         local cached = fresh(dir)
         if cached then return cached end
         local job = start(dir)
-        local deadline = os.clock() + QUICK_SECONDS
+        local deadline = os.clock() + (seconds or QUICK_SECONDS)
         repeat
             index.poll(job)
         until job.done or os.clock() >= deadline

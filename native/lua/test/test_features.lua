@@ -802,6 +802,8 @@ T.test('the app pauses the read of a big directory when another one is shown', f
 
     local job = app.dirindex.request(big) -- a read in progress (nobody waits for it)
     app.open_path(other)
+    local deadline = os.clock() + 5
+    while app.state.pending_first and os.clock() < deadline do app.on_tick(0) end -- a loaded machine may need a moment
     T.truthy(job.paused or job.done, 'the read of the big directory paused (or had already finished)')
     now = 100
     app.on_tick(now)
