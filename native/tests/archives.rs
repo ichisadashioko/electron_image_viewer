@@ -143,3 +143,21 @@ fn encrypted_7z_needs_its_password() {
 fn encrypted_rar_needs_its_password() {
     check_password_archive(common::write_rar_encrypted, "rar", "rar-secret");
 }
+
+#[test]
+fn listed_passwords_are_tried_by_themselves() {
+    let dir = common::temp_dir("archive_listed");
+    let path = dir.join("listed.7z");
+    common::write_7z_encrypted(&path, "listed-secret");
+    let path = path.to_string_lossy().into_owned();
+    assert!(archive::is_locked(&path));
+
+    archive::set_listed_passwords(vec!["nope".into(), "listed-secret".into()]);
+    assert!(!archive::is_locked(&path), "the locked archive is tried again with the new list");
+    assert_eq!(size_of(&format!("{path}/cover.png")), (4, 2));
+
+    let zip = dir.join("listed.zip");
+    common::write_zip_encrypted(&zip, "listed-secret");
+    assert!(!archive::is_locked(&zip.to_string_lossy()), "and so is a new one");
+    let _ = fs::remove_dir_all(&dir);
+}

@@ -13,6 +13,7 @@ local Panel = require('ui.panel')
 local Prompt = require('ui.prompt')
 local dirindex_lib = require('lib.dirindex')
 local blacklist_lib = require('lib.blacklist')
+local passwords_lib = require('lib.passwords')
 local sort_memory_lib = require('lib.sort_memory')
 local user_files = require('lib.user_files')
 local EndIndicator = require('ui.end_indicator')
@@ -110,6 +111,10 @@ function M.create(host, opts)
     local user_settings, settings_errors = settings_lib.load(config_dir)
     for name, value in pairs(user_settings) do state[name] = value end
     for _, message in ipairs(settings_errors) do io.stderr:write(message, '\n') end
+    -- archive passwords the user listed: the host tries them on every password protected archive
+    local passwords_file = config_dir .. '/passwords.txt'
+    local password_list = passwords_lib.load(passwords_file)
+    if host.archive_set_passwords then host.archive_set_passwords(password_list) end
     blacklist = blacklist_lib.new(user_files.blacklist_store(config_dir .. '/blacklist.tsv', host))
     local sort_memory = sort_memory_lib.new(user_files.sort_memory_store(config_dir .. '/sort_memory.tsv', host))
     app.dirindex, app.blacklist, app.sort_memory = dirindex, blacklist, sort_memory
@@ -323,6 +328,9 @@ function M.create(host, opts)
                 if text == '' then
                     declined[archive] = true
                 elseif host.archive_unlock(archive, text) then
+                    if state.save_passwords and passwords_lib.add(passwords_file, password_list, text) then
+                        host.archive_set_passwords(password_list)
+                    end
                     state.listing_cache = nil
                     dirindex.invalidate()
                     panel.refresh()

@@ -47,6 +47,9 @@ fn lua_tests() {
     common::write_rar_encrypted(&archives.join("secret.rar"), "lua-secret-rar");
     common::write_7z_encrypted(&archives.join("secret.7z"), "lua-secret-7z");
     common::write_zip_encrypted(&archives.join("declined.zip"), "lua-secret-declined");
+    common::write_zip_encrypted(&archives.join("listed.zip"), "lua-secret-listed");
+    common::write_zip_encrypted(&archives.join("saved.zip"), "lua-secret-saved");
+    common::write_zip_encrypted(&archives.join("unsaved.zip"), "lua-secret-unsaved");
     std::env::set_var("VIEWER_TEST_ARCHIVES", &archives);
 
     let mut total = 0;

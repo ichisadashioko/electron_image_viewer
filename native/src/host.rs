@@ -386,6 +386,17 @@ pub fn install(lua: &Lua, state: Shared, args: &Args) -> LuaResult<()> {
     )?;
     // the archive a path is in (or is), and trying a password for it
     host.set("archive_of", lua.create_function(|_, p: String| Ok(archive::split(&p).map(|(archive, _)| archive)))?)?;
+    host.set(
+        "archive_set_passwords",
+        lua.create_function(|_, list: Table| {
+            let mut passwords = Vec::new();
+            for pw in list.sequence_values::<String>() {
+                passwords.push(pw?);
+            }
+            archive::set_listed_passwords(passwords);
+            Ok(())
+        })?,
+    )?;
     host.set("archive_unlock", lua.create_function(|_, (p, password): (String, String)| Ok(archive::unlock(&p, &password)))?)?;
     host.set(
         "stat",

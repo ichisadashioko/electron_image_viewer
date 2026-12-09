@@ -138,7 +138,13 @@ page through. Directories inside an archive are the ones implied by the entry pa
 data encryption and 7z, archives with encrypted file names are handled but untested). Opening one, or letting navigation reach it, shows a password prompt at the bottom (typed
 characters appear as stars); a wrong password asks again, Esc or an empty answer leaves it alone, and it is not asked
 again until you open or expand that archive yourself. A password that worked is kept in memory (never written to
-disk) and tried on every other archive, so a collection that shares one password asks once. The reading thread
+disk by default) and tried on every other archive, so a collection that shares one password asks once.
+
+**Saved and listed passwords.** `passwords.txt` in the config dir is your own list, one password per line, tried
+automatically on every locked archive before anything is asked (`#` starts a comment line; a password that starts with
+`#` or `\` is written with a `\` in front). With `save_passwords  true` in `settings.txt` every password that you type
+and that works is appended to that file. It is plain text, so keep the file private. Trying a long list costs time on
+the reading thread (never on the window): 7z derives its key slowly, roughly half a second per wrong password. The reading thread
 reports `locked` from `host.list_dir_poll`; `host.archive_unlock(path, password)` tries a password and
 `host.archive_of(path)` names the archive a path is in.
 

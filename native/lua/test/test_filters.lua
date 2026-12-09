@@ -433,3 +433,80 @@ T.test('declining the password prompt leaves the archive alone', function()
     app.open_path(archive)
     T.truthy(screen():find('password for', 1, true))
 end)
+
+
+-- ---- saved and listed archive passwords ----
+
+local passwords = require('lib.passwords')
+
+T.test('the password file: comments, escapes, no duplicates', function()
+    T.eq(passwords.parse('# header\nsecret\n\nwith space  \n\\#hash\r\nsecret\n\\\\back\n'), { 'secret', 'with space  ', '#hash', '\\back' })
+
+    local file = root .. '/pw_file.txt'
+    local list = {}
+    T.truthy(passwords.add(file, list, '#starts with hash'))
+    T.truthy(passwords.add(file, list, 'plain'))
+    T.falsy(passwords.add(file, list, 'plain'), 'already there')
+    T.falsy(passwords.add(file, list, 'two\nlines'), 'a line break cannot be stored')
+    T.falsy(passwords.add(file, list, ''))
+    T.eq(passwords.load(file), { '#starts with hash', 'plain' })
+    T.truthy(require('lib.user_files').read_file(file):find('^# archive passwords'), 'a header explains the file')
+end)
+
+T.test('passwords from the user list are tried without asking', function()
+    local library = make_dir('arch_pw_listed', {})
+    local archive = library .. '/listed.zip'
+    copy_fixture('listed.zip', archive)
+    local config = root .. '/cfg_arch_pw_listed'
+    host.mkdir(config)
+    host.write_text(config .. '/passwords.txt', '# mine\nnot this one\nlua-secret-listed\n')
+
+    local app = App.create(host, { config_dir = config })
+    app.start({})
+    app.state.locations = { library }
+    app.open_path(archive)
+    T.truthy(app.state.showing_path and app.state.showing_path:find(archive, 1, true), 'opened without a question')
+end)
+
+local function password_app(name, save)
+    local config = root .. '/cfg_' .. name
+    host.mkdir(config)
+    if save then host.write_text(config .. '/settings.txt', 'save_passwords  true\n') end
+    local app = App.create(host, { config_dir = config })
+    app.start({})
+    return app, config
+end
+
+T.test('typed passwords are saved when the setting is on', function()
+    local library = make_dir('arch_pw_saved', {})
+    local archive = library .. '/saved.zip'
+    copy_fixture('saved.zip', archive)
+    local app, config = password_app('arch_pw_save_on', true)
+    app.state.locations = { library }
+    app.open_path(archive)
+    app.on_text('lua-secret-saved')
+    app.on_key({ key = 'enter' })
+    T.truthy(app.state.showing_path and app.state.showing_path:find(archive, 1, true))
+    T.eq(passwords.load(config .. '/passwords.txt'), { 'lua-secret-saved' })
+
+    -- a wrong password is never saved
+    local other = library .. '/unsaved.zip'
+    copy_fixture('unsaved.zip', other)
+    app.open_path(other)
+    app.on_text('wrong')
+    app.on_key({ key = 'enter' })
+    T.eq(passwords.load(config .. '/passwords.txt'), { 'lua-secret-saved' })
+end)
+
+T.test('typed passwords are not written to disk by default', function()
+    local library = make_dir('arch_pw_unsaved', {})
+    local archive = library .. '/unsaved.zip'
+    copy_fixture('unsaved.zip', archive)
+    local app, config = password_app('arch_pw_save_off', false)
+    app.state.locations = { library }
+    app.open_path(archive)
+    app.on_text('lua-secret-unsaved')
+    app.on_key({ key = 'enter' })
+    T.truthy(app.state.showing_path and app.state.showing_path:find(archive, 1, true))
+    T.eq(require('lib.user_files').read_file(config .. '/passwords.txt'), nil)
+end)

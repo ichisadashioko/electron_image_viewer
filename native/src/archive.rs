@@ -155,6 +155,8 @@ type ZipFile = zip::ZipArchive<File>;
 struct Passwords {
     by_archive: Vec<(String, String)>,
     recent: Vec<String>,
+    /// The user's own list (`passwords.txt`), tried on every locked archive.
+    listed: Vec<String>,
 }
 
 fn passwords() -> &'static Mutex<Passwords> {
@@ -166,12 +168,19 @@ fn passwords() -> &'static Mutex<Passwords> {
 fn candidates(path: &str) -> Vec<String> {
     let store = passwords().lock().unwrap();
     let mut out: Vec<String> = store.by_archive.iter().filter(|(p, _)| p == path).map(|(_, pw)| pw.clone()).collect();
-    for pw in store.recent.iter().rev() {
+    for pw in store.recent.iter().rev().chain(store.listed.iter()) {
         if !out.contains(pw) {
             out.push(pw.clone());
         }
     }
     out
+}
+
+/// Replace the user's list of passwords to try on every locked archive. Archives that were locked
+/// are tried again with it.
+pub fn set_listed_passwords(list: Vec<String>) {
+    passwords().lock().unwrap().listed = list;
+    cache().lock().unwrap().retain(|(_, c)| !c.locked);
 }
 
 fn remember(path: &str, password: &str) {
