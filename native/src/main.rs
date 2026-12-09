@@ -309,6 +309,10 @@ impl ApplicationHandler<UserEvent> for App {
                 self.call("on_mouse_leave", ());
                 self.apply_requests(event_loop);
             }
+            WindowEvent::MouseInput { state: ElementState::Released, .. } => {
+                self.call("on_mouse_up", ());
+                self.apply_requests(event_loop);
+            }
             WindowEvent::MouseInput { state: ElementState::Pressed, button, .. } => {
                 let name = match button {
                     MouseButton::Left => "left",

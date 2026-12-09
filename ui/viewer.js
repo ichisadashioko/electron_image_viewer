@@ -14,7 +14,12 @@ function create_viewer(state, commands) {
     if (preview_panel) {
         preview_panel.addEventListener('wheel', (event) => {
             event.preventDefault();
-            commands.execute(event.deltaY > 0 ? 'nav.next' : 'nav.previous');
+            state.nav_source = 'wheel'; // a wheel tick cannot be held (end of directory feedback)
+            try {
+                commands.execute(event.deltaY > 0 ? 'nav.next' : 'nav.previous');
+            } finally {
+                state.nav_source = null;
+            }
         });
     }
 

@@ -7,10 +7,12 @@ local function normalize(p)
 end
 
 --- @param store table { load = function() -> table|nil, save = function(entries) }
+local user_files = require('lib.user_files')
+
 function M.new(store, now)
     local bl = {}
     local entries, index = {}, {}
-    now = now or os.time
+    now = now or user_files.iso_now
 
     local ok, loaded = pcall(store.load)
     if ok and type(loaded) == 'table' then
@@ -18,7 +20,7 @@ function M.new(store, now)
             if type(e) == 'table' and type(e.path) == 'string' and (e.kind == 'image' or e.kind == 'directory') then
                 local p = normalize(e.path)
                 if not index[p] then
-                    entries[#entries + 1] = { path = p, kind = e.kind, added = tonumber(e.added) or 0 }
+                    entries[#entries + 1] = { path = p, kind = e.kind, added = user_files.iso(e.added) }
                     index[p] = true
                 end
             end
@@ -43,7 +45,7 @@ function M.new(store, now)
     function bl.add(p, kind)
         p = normalize(p)
         if index[p] then return false end
-        entries[#entries + 1] = { path = p, kind = kind, added = now() }
+        entries[#entries + 1] = { path = p, kind = kind, added = user_files.iso(now()) }
         index[p] = true
         persist()
         return true
@@ -64,7 +66,7 @@ function M.new(store, now)
     function bl.list()
         local out = {}
         for i, e in ipairs(entries) do out[i] = { path = e.path, kind = e.kind, added = e.added } end
-        table.sort(out, function(a, b) return a.added > b.added end)
+        table.sort(out, function(a, b) return a.added > b.added end) -- ISO times sort as text
         return out
     end
 

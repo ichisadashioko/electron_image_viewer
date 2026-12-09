@@ -69,7 +69,7 @@ function M.new(p)
         for i, entry in ipairs(rows) do
             local y = by + PADDING + i * ROW_HEIGHT - view.scroll
             if y > by - ROW_HEIGHT and y < by + bh then
-                local text = (entry.kind == 'directory' and 'dir ' or 'img ') .. entry.path
+                local text = (entry.kind == 'directory' and 'dir ' or 'img ') .. (entry.added or ''):gsub('T', ' '):gsub('Z$', '') .. '  ' .. entry.path
                 if #text > max_chars then text = '...' .. text:sub(#text - max_chars + 4) end
                 g.text(bx + PADDING, y, text, 0xFFFFFFFF, TEXT_SCALE)
                 g.text(bx + bw - PADDING - 4 * 8 * TEXT_SCALE, y, 'undo', 0x00FF00FF, TEXT_SCALE)

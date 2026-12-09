@@ -100,6 +100,42 @@ fn metadata_table(lua: &Lua, name: &str, meta: &fs::Metadata) -> LuaResult<Table
     Ok(t)
 }
 
+/// Put text on the system clipboard through the platform's own tool (no extra dependency).
+/// Returns false when no tool worked.
+fn copy_to_clipboard(text: &str) -> bool {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    #[cfg(target_os = "windows")]
+    let attempts: Vec<(Vec<&str>, Vec<u8>)> = {
+        // clip.exe reads UTF-16LE with a byte order mark
+        let mut bytes = vec![0xFF, 0xFE];
+        for unit in text.encode_utf16() {
+            bytes.extend_from_slice(&unit.to_le_bytes());
+        }
+        vec![(vec!["clip"], bytes)]
+    };
+    #[cfg(target_os = "macos")]
+    let attempts: Vec<(Vec<&str>, Vec<u8>)> = vec![(vec!["pbcopy"], text.as_bytes().to_vec())];
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let attempts: Vec<(Vec<&str>, Vec<u8>)> = vec![
+        (vec!["wl-copy"], text.as_bytes().to_vec()),
+        (vec!["xclip", "-selection", "clipboard"], text.as_bytes().to_vec()),
+        (vec!["xsel", "--clipboard", "--input"], text.as_bytes().to_vec()),
+    ];
+
+    for (command, input) in attempts {
+        let Ok(mut child) = Command::new(command[0]).args(&command[1..]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() else { continue };
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(&input);
+        } // dropping stdin closes the pipe
+        // xclip/wl-copy keep running to own the selection: do not wait for them
+        std::thread::spawn(move || { let _ = child.wait(); });
+        return true;
+    }
+    false
+}
+
 /// What a background directory read sends back.
 pub enum ListMsg {
     Chunk(Vec<(String, fs::Metadata)>),
@@ -376,6 +412,7 @@ pub fn install(lua: &Lua, state: Shared, args: &Args) -> LuaResult<()> {
         })?,
     )?;
     let s = state.clone();
+    host.set("copy_text", lua.create_function(|_, text: String| Ok(copy_to_clipboard(&text)))?)?;
     host.set("set_cursor_visible", lua.create_function(move |_, visible: bool| { s.borrow_mut().cursor_visible = Some(visible); Ok(()) })?)?;
     let s = state.clone();
     host.set("request_reload", lua.create_function(move |_, snapshot: String| { s.borrow_mut().reload = Some(snapshot); Ok(()) })?)?;

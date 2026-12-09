@@ -17,14 +17,12 @@ for _, f in ipairs({ 'a/1.png', 'a/2.png', 'b/1.png' }) do
     host.write_text(library .. '/' .. f, 'x')
 end
 
-host.write_text(config .. '/keybindings.json', [[
-[
-  // space also goes forward, plain "d" no longer toggles double pages
-  { "key": "space", "command": "nav.next" },
-  { "key": "d", "command": "-view.double_page.toggle" },
-  { "key": "shift+d", "command": "view.double_page.toggle" },
-  { "key": "g", "command": "user.hello", "args": ["x"] },
-]
+host.write_text(config .. '/keybindings.txt', [[
+# space also goes forward, plain "d" no longer toggles double pages
+space      nav.next
+d          -view.double_page.toggle
+shift+d    view.double_page.toggle
+g          user.hello      -      x
 ]])
 host.write_text(config .. '/init.lua', [[
 local app = ...

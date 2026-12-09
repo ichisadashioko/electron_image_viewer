@@ -20,7 +20,7 @@ function create_blacklist_view({ parent, blacklist, on_restore, on_close }) {
     let open = false;
 
     function render() {
-        const entries = blacklist.list().sort((a, b) => b.added - a.added);
+        const entries = blacklist.list().sort((a, b) => String(b.added).localeCompare(String(a.added)));
         title.textContent = `Blacklisted (${entries.length})`;
         clear(list);
         if (entries.length === 0) {
@@ -29,6 +29,7 @@ function create_blacklist_view({ parent, blacklist, on_restore, on_close }) {
         for (const entry of entries) {
             list.appendChild(h('div', { class: 'blacklist_row' },
                 h('span', { class: 'blacklist_kind ui_text', text: entry.kind === 'directory' ? 'dir' : 'img' }),
+                h('span', { class: 'blacklist_when ui_text', text: entry.added || '' }),
                 h('span', { class: 'blacklist_path ui_text', text: entry.path }),
                 h('span', {
                     class: 'blacklist_undo ui_text', text: 'Undo',

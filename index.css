@@ -239,3 +239,4 @@ button {
 .blacklist_kind { color: #888; width: 2.5em; }
 .blacklist_undo, .blacklist_close { cursor: pointer; color: #0f0; }
 .blacklist_close { margin-top: 10px; text-align: right; }
+.blacklist_when { color: #888; width: 11em; }

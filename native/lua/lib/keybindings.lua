@@ -1,5 +1,6 @@
 -- VSCode-style keybindings.
---   { key = 'ctrl+n', command = 'window.new', when = '!double_page', args = {} }
+--   key<TAB>command<TAB>when<TAB>args   (config dir: keybindings.txt)
+--   as tables: { key = 'ctrl+n', command = 'window.new', when = '!double_page', args = {} }
 -- User entries are appended after the defaults and the LAST matching entry wins.
 -- A command starting with "-" removes earlier entries with the same key and command.
 local M = {}
@@ -19,6 +20,8 @@ M.DEFAULT_KEYBINDINGS = {
     { key = 'shift+enter delete', command = 'directory.blacklist' },
     { key = 'b', command = 'blacklist.manager.toggle' },
     { key = 'e', command = 'nav.end_action.toggle' },
+    { key = 'shift+c', command = 'path.copy_image' },
+    { key = 'shift+enter c', command = 'path.copy_parent' },
     { key = 'shift+o', command = 'sort.remember', args = { 'directory' } },
     { key = 'shift+enter o', command = 'sort.remember', args = { 'gallery' } },
     -- a sequence: press shift+enter, release, then the arrow (like vscode chords)
@@ -226,24 +229,87 @@ function M.strip_jsonc(text)
     return (stripped:gsub(',(%s*[%]}])', '%1'))
 end
 
---- Load user bindings from `<dir>/keybindings.json` (VSCode format) or `<dir>/keybindings.lua` (returns a table).
+local tables = require('lib.table_text')
+
+local KEYBINDINGS_HEADER = {
+    'keybindings: one binding per line, columns separated by a tab or two or more spaces',
+    'key                 command                       when (optional, - for none)    args (optional, separated by spaces)',
+    'a key may be a sequence with single spaces, e.g.  shift+enter left',
+    'user entries come after the defaults and the last match wins;',
+    'a command starting with "-" removes the default binding of that key and command, e.g.  d   -view.double_page.toggle',
+}
+
+local function parse_arg(token)
+    if token:match('^%-?%d+%.?%d*$') then return tonumber(token) end
+    if token == 'true' then return true end
+    if token == 'false' then return false end
+    return token
+end
+
+--- keybindings text -> binding tables { key, command, when, args }
+function M.parse_keybindings_text(text)
+    local bindings = {}
+    for _, row in ipairs(tables.parse_table(text, 4)) do
+        local args = {}
+        for token in (row[4] or ''):gmatch('%S+') do args[#args + 1] = parse_arg(token) end
+        bindings[#bindings + 1] = {
+            key = row[1], command = row[2],
+            when = (row[3] ~= nil and row[3] ~= '-') and row[3] or nil,
+            args = args,
+        }
+    end
+    return bindings
+end
+
+function M.format_keybindings_text(bindings)
+    local rows = {}
+    for _, b in ipairs(bindings) do
+        local row = { tostring(b.key), tostring(b.command) }
+        local args = type(b.args) == 'table' and b.args or {}
+        if b.when or #args > 0 then row[3] = b.when or '-' end
+        if #args > 0 then
+            local parts = {}
+            for i, a in ipairs(args) do parts[i] = tostring(a) end
+            row[4] = table.concat(parts, ' ')
+        end
+        rows[#rows + 1] = row
+    end
+    return tables.format_table(rows, KEYBINDINGS_HEADER)
+end
+
+local function read_file(filename)
+    local file = io.open(filename, 'rb')
+    if file == nil then return nil end
+    local text = file:read('a')
+    file:close()
+    return text
+end
+
+--- Load user bindings from `<dir>/keybindings.txt`, or `<dir>/keybindings.lua` (returns a table).
+--- An old `keybindings.json` (VSCode style) is converted once: the text file is written and the json kept as `.bak`.
 --- @return table bindings
 --- @return table errors a missing file is not an error
 function M.load_user_keybindings(dir, json_decode)
     local errors = {}
+    local txt_path, json_path = dir .. '/keybindings.txt', dir .. '/keybindings.json'
 
-    local json_path = dir .. '/keybindings.json'
-    local file = io.open(json_path, 'rb')
-    if file then
-        local text = file:read('a')
-        file:close()
-        local ok, parsed = pcall(json_decode, M.strip_jsonc(text))
-        if ok and type(parsed) == 'table' then
-            return parsed, errors
+    local legacy = read_file(json_path)
+    if legacy and read_file(txt_path) == nil then
+        local ok, parsed = pcall(json_decode, M.strip_jsonc(legacy))
+        if not ok or type(parsed) ~= 'table' then
+            errors[#errors + 1] = json_path .. ': ' .. (ok and 'expected a JSON array' or tostring(parsed))
+            return {}, errors
         end
-        errors[#errors + 1] = json_path .. ': ' .. (ok and 'expected a JSON array' or tostring(parsed))
-        return {}, errors
+        local out = io.open(txt_path, 'wb')
+        if out then
+            out:write(M.format_keybindings_text(parsed))
+            out:close()
+            os.rename(json_path, json_path .. '.bak')
+        end
     end
+
+    local text = read_file(txt_path)
+    if text then return M.parse_keybindings_text(text), errors end
 
     local lua_path = dir .. '/keybindings.lua'
     if io.open(lua_path, 'rb') then

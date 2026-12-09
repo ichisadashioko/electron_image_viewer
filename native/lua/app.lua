@@ -13,6 +13,7 @@ local Prompt = require('ui.prompt')
 local dirindex_lib = require('lib.dirindex')
 local blacklist_lib = require('lib.blacklist')
 local sort_memory_lib = require('lib.sort_memory')
+local user_files = require('lib.user_files')
 local EndIndicator = require('ui.end_indicator')
 local BlacklistView = require('ui.blacklist_view')
 
@@ -90,28 +91,10 @@ function M.create(host, opts)
 
     -- ---- persistent data ----
 
-    local function json_store(name, fallback)
-        local filename = config_dir .. '/' .. name
-        return {
-            load = function()
-                local file = io.open(filename, 'r')
-                if file == nil then return fallback end
-                local text = file:read('a')
-                file:close()
-                local ok, value = pcall(host.json_decode, text)
-                return ok and value or fallback
-            end,
-            save = function(value)
-                host.mkdir(config_dir)
-                local file = io.open(filename, 'w')
-                if file then file:write(host.json_encode(value)) file:close() end
-            end,
-        }
-    end
-
     local dirindex = dirindex_lib.new(host)
-    local blacklist = blacklist_lib.new(json_store('blacklist.json', {}), function() return math.floor(host.now()) end)
-    local sort_memory = sort_memory_lib.new(json_store('sort_memory.json', {}))
+    host.mkdir(config_dir)
+    local blacklist = blacklist_lib.new(user_files.blacklist_store(config_dir .. '/blacklist.tsv', host))
+    local sort_memory = sort_memory_lib.new(user_files.sort_memory_store(config_dir .. '/sort_memory.tsv', host))
     app.dirindex, app.blacklist, app.sort_memory = dirindex, blacklist, sort_memory
 
     --- The sorting method used inside `dir`: a remembered one, else the global choice.
@@ -493,6 +476,22 @@ function M.create(host, opts)
     register('blacklist.manager.toggle', { title = 'Show/hide the blacklist manager', run = function() blacklist_view.toggle() sync_manager_flag() return true end })
     register('blacklist.manager.close', { title = 'Close the blacklist manager', run = function() blacklist_view.close() sync_manager_flag() return true end })
 
+    -- ---- copying paths ----
+
+    --- Copy the path of the image that is showing (or of its directory) to the clipboard.
+    local function copy_path(parent)
+        if state.showing_path == nil then return false end
+        local text = parent and state.showing_parent or state.showing_path
+        if not host.copy_text(text) then
+            notify('no clipboard tool found (wl-copy, xclip or xsel)')
+            return false
+        end
+        end_indicator.message('Copied ' .. text)
+        return true
+    end
+    register('path.copy_image', { title = 'Copy the path of the current image', run = function() return copy_path(false) end })
+    register('path.copy_parent', { title = "Copy the path of the current image's directory", run = function() return copy_path(true) end })
+
     -- ---- remembered sorting ----
 
     --- Remember (or forget, when already remembered) the current sorting method for a directory or the gallery.
@@ -561,7 +560,7 @@ function M.create(host, opts)
             if text ~= '' then app.open_path(text) end
         end })
     end })
-    register('keybindings.reload', { title = 'Reload user_data/keybindings.json', run = function() app.reload_keymap() return true end })
+    register('keybindings.reload', { title = 'Reload user_data/keybindings.txt', run = function() app.reload_keymap() return true end })
 
     -- ---- events from the host ----
 
@@ -589,10 +588,9 @@ function M.create(host, opts)
         end
     end
 
-    --- A key was released: a hold at the end of the directory is cancelled.
-    function app.on_key_up()
-        end_indicator.release()
-    end
+    --- A key or mouse button was released: a hold at the end of the directory is cancelled.
+    function app.on_key_up() end_indicator.release() end
+    function app.on_mouse_up() end_indicator.release() end
 
     function app.on_text(text)
         if prompt then prompt.on_text(text) end
@@ -614,8 +612,10 @@ function M.create(host, opts)
             return
         end
 
+        holdable = true -- a held click at the end of the directory works like a held key
         if ev.button == 'left' then app.commands.execute('nav.next')
         elseif ev.button == 'right' then app.commands.execute('nav.previous') end
+        holdable = false
     end
 
     function app.on_mouse_move(x, y)

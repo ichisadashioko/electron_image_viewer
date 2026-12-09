@@ -33,10 +33,16 @@ global.document = {
 };
 
 const opened_windows = [];
+const clipboard = { text: null };
+const window_handlers = {};
+const popups = [];
 const fake_electron = {
+    clipboard: { writeText: (text) => { clipboard.text = text; } },
     remote: {
+        Menu: class { constructor() { this.items = []; } append(i) { this.items.push(i); } popup() { popups.push(this); } },
+        MenuItem: class { constructor(o) { Object.assign(this, o); } },
         BrowserWindow: class { constructor() { opened_windows.push(this); this.webContents = { once() { }, send() { } }; } on() { } once() { } loadFile() { } },
-        getCurrentWindow: () => ({ setFullScreen() { }, isFullScreen: () => false }),
+        getCurrentWindow: () => ({ setFullScreen() { }, isFullScreen: () => false, on: (name, fn) => { window_handlers[name] = fn; } }),
     },
 };
 const original_load = Module._load;
@@ -44,16 +50,15 @@ Module._load = function (request, ...rest) {
     return request === 'electron' ? fake_electron : original_load.call(this, request, ...rest);
 };
 
-// run with cwd = tmp so user_data/keybindings.json is looked up there
+// run with cwd = tmp so user_data/keybindings.txt is looked up there
 const original_cwd = process.cwd();
 process.chdir(tmp);
 fs.mkdirSync(path.join(tmp, 'user_data'));
-fs.writeFileSync(path.join(tmp, 'user_data', 'keybindings.json'), `[
-  // swap: space goes next, and plain "d" is removed
-  { "key": "space", "command": "nav.next" },
-  { "key": "d", "command": "-view.double_page.toggle" },
-  { "key": "shift+d", "command": "view.double_page.toggle" },
-]`);
+fs.writeFileSync(path.join(tmp, 'user_data', 'keybindings.txt'), `# swap: space goes next, and plain "d" is removed
+space      nav.next
+d          -view.double_page.toggle
+shift+d    view.double_page.toggle
+`);
 
 const file = path.join(root, 'index.js');
 const mod = new Module(file);
@@ -262,8 +267,8 @@ test('blacklisting an image hides it from navigation and shows the next one', ()
     assert.deepStrictEqual(shown(), ['3.png'], 'the blacklisted image is skipped');
 
     // persisted
-    const saved = JSON.parse(fs.readFileSync(path.join(tmp, 'user_data', 'blacklist.json'), 'utf8'));
-    assert.deepStrictEqual(saved.map((e) => e.kind), ['image']);
+    const saved = fs.readFileSync(path.join(tmp, 'user_data', 'blacklist.tsv'), 'utf8');
+    assert.match(saved, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\timage\t.*2\.png$/m, 'time, kind and path on one tab separated line');
 
     // the last image: falls back to the previous one
     show(gallery, '5.png');
@@ -281,7 +286,7 @@ test('blacklist manager lists entries and undoes them', () => {
     const list = view.children[0].children[1];
     assert.strictEqual(list.children.length, 2);
 
-    list.children[0].children[2].fire('click'); // undo the first row
+    list.children[0].children[3].fire('click'); // undo the first row
     assert.strictEqual(app.blacklist.list().length, 1);
 
     assert.strictEqual(keydown('Escape').prevented, true, 'escape closes it while it is open');
@@ -332,13 +337,45 @@ test('"always use this sorting method" is remembered per directory and persisted
     show(gallery, '3.png'); // other directories follow the global choice
     assert.strictEqual(app.sort_memory.lookup(gallery), null);
 
-    const saved = JSON.parse(fs.readFileSync(path.join(tmp, 'user_data', 'sort_memory.json'), 'utf8'));
-    assert.strictEqual(Object.values(saved)[0], by_number);
+    const saved = fs.readFileSync(path.join(tmp, 'user_data', 'sort_memory.tsv'), 'utf8');
+    assert.ok(saved.includes(other + '\t' + by_number));
 
     app.state.sorting_method = by_number;
     show(other, '1.png');
     keydown('O', { shiftKey: true }); // toggles off again (same method)
     assert.strictEqual(app.sort_memory.lookup(other), null);
     app.state.sorting_method = by_number;
+    app.end_indicator.clear();
+});
+
+test('copy the image path / directory path, also from the title bar menu', () => {
+    show(gallery, '3.png');
+    assert.strictEqual(keydown('C', { shiftKey: true }).prevented, true);
+    assert.strictEqual(clipboard.text, path.join(gallery, '3.png'));
+    keydown('Enter', { shiftKey: true });
+    keydown('c');
+    assert.strictEqual(clipboard.text, gallery);
+
+    // right click on the title bar (Windows reports it as 'system-context-menu')
+    let prevented = false;
+    window_handlers['system-context-menu']({ preventDefault() { prevented = true; } });
+    assert.ok(prevented, 'the system menu is replaced');
+    assert.deepStrictEqual(popups[0].items.map((i) => i.label), ['Copy image path', 'Copy directory path']);
+    popups[0].items[0].click();
+    assert.strictEqual(clipboard.text, path.join(gallery, '3.png'));
+    app.end_indicator.clear();
+});
+
+test('a held mouse click at the end works like a held key: mouse up cancels, wheel only gives feedback', () => {
+    show(gallery, '4.png');
+    app.commands.execute('nav.last');
+    const img = byId.preview_view.children[0];
+    img.fire('mousedown', { button: 0, preventDefault() { } });
+    assert.ok(app.end_indicator.is_holding(), 'a click at the end starts the hold');
+    document.body.fire('mouseup', {});
+    assert.strictEqual(app.end_indicator.is_holding(), false, 'mouse up cancels it');
+
+    byId.preview_view.fire('wheel', { deltaY: 100, preventDefault() { } });
+    assert.strictEqual(app.end_indicator.is_holding(), false, 'a wheel tick cannot be held');
     app.end_indicator.clear();
 });

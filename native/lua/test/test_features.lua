@@ -417,7 +417,7 @@ T.test('blacklist: entries hide their descendants, persist, and can be undone', 
     local bl = require('lib.blacklist')
     local saved
     local store = { load = function() return saved end, save = function(v) saved = v end }
-    local b = bl.new(store, function() return 100 end)
+    local b = bl.new(store, function() return '2026-01-02T03:04:05Z' end)
     T.eq(b.has('/a/b.png'), false)
     b.add('/a/b.png', 'image')
     b.add('/x/dir/', 'directory')
@@ -427,6 +427,7 @@ T.test('blacklist: entries hide their descendants, persist, and can be undone', 
     T.eq(b.has('/x/dir2/1.png'), false, 'prefix of a name is not an ancestor')
     T.eq(b.add('/a/b.png', 'image'), false)
 
+    T.eq(b.list()[1].added, '2026-01-02T03:04:05Z', 'the time of blacklisting is stored')
     local again = bl.new(store)
     T.eq(#again.list(), 2)
     T.truthy(again.remove('/x/dir'))
@@ -496,9 +497,9 @@ T.test('next at the end shows feedback; holding for 2 seconds continues, releasi
     app.on_tick(now)
     T.eq(shown_name(), '3.png')
 
-    -- the mouse only gets the feedback (it cannot be held)
-    app.on_mouse({ button = 'left', x = 900, y = 500 })
-    T.eq(shown_name(), '3.png')
+    -- the wheel only gets the feedback (a wheel tick cannot be held)
+    app.on_wheel(3, 900, 500)
+    T.eq(app.end_indicator.is_holding(), false)
     now = 20
     app.on_tick(now)
     T.eq(shown_name(), '3.png')
@@ -542,7 +543,9 @@ T.test('blacklisting an image, a directory, and undoing from the manager', funct
     app.on_key({ key = 'right' })
     T.eq(shown_name(), '3.png', 'the blacklisted image is skipped')
 
-    -- persisted
+    -- persisted as a plain text table: time, kind, path
+    local file = io.open(config .. '/blacklist.tsv'):read('a')
+    T.truthy(file:find('%d%d%d%d%-%d%d%-%d%dT%d%d:%d%d:%d%dZ\timage\t' .. dir:gsub('%p', '%%%0') .. '/2%.png'), 'time, kind and path on one line')
     local again = App.create(host, { config_dir = config })
     again.start({})
     T.truthy(again.blacklist.has(dir .. '/2.png'))
@@ -661,6 +664,51 @@ T.test('after sorting the panel continues from where the reader was', function()
     local pos
     for i, n in ipairs(sorted) do if n == name_at_view then pos = i end end
     T.truthy(pos and pos > 50, 'window continues around the entry the reader was at (' .. tostring(pos) .. ')')
+end)
+
+T.test('the files in the config dir are plain text tables (old json is converted)', function()
+    local files = require('lib.user_files')
+    local dir = host.tmp_dir('uf')
+    host.write_text(dir .. '/blacklist.json', '[{"path":"/a/b.png","kind":"image","added":1700000000000},{"path":"/c","kind":"directory"}]')
+    host.write_text(dir .. '/sort_memory.json', '{"/g":"SORTING_METHOD_BY_INT_GROUPS"}')
+    local bl = require('lib.blacklist').new(files.blacklist_store(dir .. '/blacklist.tsv', host))
+    T.truthy(bl.has('/a/b.png') and bl.has('/c/x.png'))
+    T.eq(bl.list()[1].added, '2023-11-14T22:13:20Z', 'a numeric time becomes readable')
+    local sm = require('lib.sort_memory').new(files.sort_memory_store(dir .. '/sort_memory.tsv', host))
+    T.eq(sm.lookup('/g/sub'), 'SORTING_METHOD_BY_INT_GROUPS')
+    T.truthy(io.open(dir .. '/blacklist.json.bak') and io.open(dir .. '/sort_memory.json.bak'))
+    T.eq(io.open(dir .. '/blacklist.json'), nil)
+    host.remove_all(dir)
+end)
+
+T.test('a held mouse click works like a held key; copying paths', function()
+    local now, copied = 0, nil
+    local app = new_app(wrap({ now = function() return now end, copy_text = function(t) copied = t return true end }))
+    local dir = make_gallery('mouse_hold', { '1.png', '2.png' })
+    app.open_path(dir)
+    app.commands.execute('nav.last')
+
+    app.on_mouse({ button = 'left', x = 900, y = 500 })
+    T.truthy(app.end_indicator.is_holding(), 'a click at the end starts the hold')
+    app.on_mouse_up()
+    T.eq(app.end_indicator.is_holding(), false, 'mouse up cancels it')
+    now = 5
+    app.on_tick(now)
+    T.eq(shown_name(), '2.png')
+
+    app.on_mouse({ button = 'right', x = 900, y = 500 }) -- right click goes back; not at the start, so it moves
+    T.eq(shown_name(), '1.png')
+    app.on_mouse({ button = 'right', x = 900, y = 500 })
+    T.truthy(app.end_indicator.is_holding(), 'right click at the start holds too')
+    now = 7.5
+    app.on_tick(now)
+    T.eq(shown_name(), '2.png', 'held through the bar: wrapped to the last image')
+
+    app.on_key({ key = 'c', shift = true })
+    T.eq(copied, dir .. '/2.png')
+    app.on_key({ key = 'enter', shift = true })
+    app.on_key({ key = 'c' })
+    T.eq(copied, dir)
 end)
 
 T.test('cleanup', function() host.remove_all(root) end)

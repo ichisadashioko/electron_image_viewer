@@ -14,6 +14,7 @@ const { build_snapshot, parse_snapshot, apply_snapshot } = require('./lib/sessio
 const { create_cursor_autohider } = require('./ui/cursor');
 const { create_history } = require('./lib/history');
 const { create_dirindex } = require('./lib/dirindex');
+const { blacklist_store, sort_memory_store } = require('./lib/user_files');
 const { create_blacklist } = require('./lib/blacklist');
 const { create_sort_memory } = require('./lib/sort_memory');
 const { create_end_indicator } = require('./ui/end_indicator');
@@ -69,6 +70,7 @@ var state = {
     end_action: 'wrap', // holding next at the end: 'wrap' to the first image, or 'next_directory'
     blacklist_manager_open: false,
     nav_hit_end: false,
+    nav_source: null,
     cursor_hide_delay_ms: 2000, // hide the mouse cursor after it rested this long on the image (0: never)
 
     sorting_method: profile.default_sorting_method,
@@ -79,21 +81,9 @@ var state = {
 
 // ---- persistent per-user data (user_data/*.json) ----
 
-function json_store(filename, fallback) {
-    const filepath = to_platform_path('user_data/' + filename);
-    return {
-        load() {
-            try { return JSON.parse(fs.readFileSync(filepath, 'utf8')); } catch (error) { return fallback; }
-        },
-        save(value) {
-            fs.mkdirSync(path.dirname(filepath), { recursive: true });
-            fs.writeFileSync(filepath, JSON.stringify(value, null, 2));
-        },
-    };
-}
-
-const blacklist = create_blacklist(json_store('blacklist.json', []));
-const sort_memory = create_sort_memory(json_store('sort_memory.json', {}));
+// files are plain text tables, see lib/user_files.js
+const blacklist = create_blacklist(blacklist_store(to_platform_path('user_data/blacklist.tsv')));
+const sort_memory = create_sort_memory(sort_memory_store(to_platform_path('user_data/sort_memory.tsv')));
 
 // every directory is read through here: the side panel and image navigation share the results
 const dirindex = create_dirindex({
@@ -1415,7 +1405,7 @@ function navigate_with_fallback(backward) {
     }
 
     if (state.nav_hit_end) {
-        end_indicator.reached(backward);
+        end_indicator.reached(backward, state.nav_source !== 'wheel');
         return true; // handled: the feedback is the answer
     }
     return moved;
@@ -1498,6 +1488,36 @@ function refresh_after_blacklist() {
     if (blacklist_view) { blacklist_view.refresh(); }
 }
 
+// ---- copying paths ----
+
+/** Copy the path of the image that is showing (or of its directory) to the clipboard. */
+function copy_path(parent) {
+    const current_path = state.showing_image_absolute_path;
+    if (current_path == null) { return false; }
+
+    const text = to_platform_path(parent ? os_path_split(current_path).parent : current_path);
+    electron.clipboard.writeText(text);
+    end_indicator.message(`Copied ${text}`);
+    return true;
+}
+
+/** Right click on the window title bar (Windows only: other systems do not report it). */
+function show_title_bar_menu() {
+    const { Menu, MenuItem } = electron.remote;
+    const menu = new Menu();
+    const enabled = state.showing_image_absolute_path != null;
+    menu.append(new MenuItem({ label: 'Copy image path', enabled, click: () => commands.execute('path.copy_image') }));
+    menu.append(new MenuItem({ label: 'Copy directory path', enabled, click: () => commands.execute('path.copy_parent') }));
+    menu.popup();
+}
+
+if (electron.remote.getCurrentWindow().on) {
+    electron.remote.getCurrentWindow().on('system-context-menu', (event) => {
+        event.preventDefault();
+        show_title_bar_menu();
+    });
+}
+
 // ---- sorting memory ----
 
 /** Remember (or forget, when already remembered) the current sorting method for a directory or the gallery. */
@@ -1544,6 +1564,8 @@ for (const [id, definition] of Object.entries({
     'directory.blacklist': { title: 'Blacklist the current directory', locked: true, run: () => blacklist_current_directory() },
     'blacklist.manager.toggle': { title: 'Show/hide the blacklist manager', run: () => { blacklist_view.toggle(); return true; } },
     'blacklist.manager.close': { title: 'Close the blacklist manager', run: () => { blacklist_view.close(); return true; } },
+    'path.copy_image': { title: 'Copy the path of the current image', run: () => copy_path(false) },
+    'path.copy_parent': { title: 'Copy the path of the current image\'s directory', run: () => copy_path(true) },
     'sort.remember': { title: 'Always use the current sorting method for this directory/gallery (toggle)', run: (scope) => toggle_sort_memory(scope) },
     'nav.skip_next': { title: 'Skip forward by the skip count', locked: true, run: () => skip_next_image(false) },
     'nav.skip_previous': { title: 'Skip backward by the skip count', locked: true, run: () => skip_next_image(true) },
@@ -1575,14 +1597,14 @@ for (const [id, definition] of Object.entries({
     },
 
     'location.add': { title: 'Add the typed location to the listing', run: () => { add_location_from_input(); return true; } },
-    'keybindings.reload': { title: 'Reload user_data/keybindings.json', run: () => { reload_keymap(); return true; } },
+    'keybindings.reload': { title: 'Reload user_data/keybindings.txt', run: () => { reload_keymap(); return true; } },
 })) {
     commands.register(id, definition);
 }
 
-// ---- keybindings: defaults + optional user_data/keybindings.json (VSCode style) ----
+// ---- keybindings: defaults + optional user_data/keybindings.txt (VSCode style) ----
 
-const user_keybindings_filepath = to_platform_path(user_data_root_filepath + '/keybindings.json');
+const user_keybindings_filepath = to_platform_path(user_data_root_filepath + '/keybindings.txt');
 let keymap = [];
 
 function reload_keymap() {
@@ -1675,6 +1697,7 @@ for (const name of ['show', 'toggle']) {
 
 // releasing the key cancels a hold at the end of the directory
 document.body.addEventListener('keyup', () => end_indicator.release());
+document.body.addEventListener('mouseup', () => end_indicator.release()); // a held click cancels the same way
 
 // ---- mouse cursor: hide it while it rests on the image ----
 

@@ -26,7 +26,7 @@ file or folder on the window does the same.
 
 ## Scripting
 
-* `user_data/keybindings.json` (VSCode format, comments allowed) or `user_data/keybindings.lua`
+* `user_data/keybindings.txt` (plain text, see below; an old `keybindings.json` is converted once) or `user_data/keybindings.lua`
   (returns the same table). Same file as the Electron app. `"-command"` removes a default, the last
   matching entry wins, `when` is `flag`, `!flag`, `&&`, `||` over the app state, `args` are passed on.
 * `user_data/init.lua` runs at start with the `app` object: register commands, change state.
@@ -39,7 +39,7 @@ app.commands.register('user.first', { title = 'First image', run = function()
 end })
 ```
 ```jsonc
-// user_data/keybindings.json
+# user_data/keybindings.txt
 [ { "key": "home", "command": "user.first" }, { "key": "shift+d", "command": "view.double_page.toggle" } ]
 ```
 
@@ -57,7 +57,7 @@ path, `o` next sort method, `F5` reload scripts, `q` quit. Mouse: left/right cli
 * **Gallery keys** use shift: `shift+left/right` cross directories, `shift+up/down` jump to the
   previous/next directory. `shift+click` on a directory opens its first image.
 * **History**: `shift+enter` then `left` / `right` goes back / forward through the images you viewed
-  (a key sequence, like a vscode chord: write `"key": "shift+enter left"` in `keybindings.json`).
+  (a key sequence, like a vscode chord: write `shift+enter left   nav.history_back` in `keybindings.txt`).
 * **Big directories**: an expanded directory contributes at most 200 rows. Scrolling to the "more above/below"
   row slides the window by 100 entries and keeps the row you were looking at in place. The listing is read
   once per expansion and dropped on collapse.
@@ -72,6 +72,14 @@ next directory, `state.end_action`; needs the host's key-release event `on_key_u
 `shift+enter delete` blacklist (`<config>/blacklist.json`, manager screen on `b`), `shift+o` / `shift+enter o`
 remember the sorting method (`<config>/sort_memory.json`). Every directory read goes through
 `lua/lib/dirindex.lua` (background thread, shared, cached by mtime).
+
+## Config files and copying
+
+`keybindings.txt`, `blacklist.tsv` (`time  kind  path`), `sort_memory.tsv` and `saved_paths.tsv` are plain text
+tables: columns separated by a tab or two or more spaces, `#` comments. Old `.json` files are converted once.
+The end-of-directory hold also works with a held mouse click (`on_mouse_up`). `shift+c` / `shift+enter c`
+copy the image / directory path through `host.copy_text` (wl-copy, xclip or xsel on Linux, clip on Windows,
+pbcopy on macOS). There is no title bar menu: winit does not report right clicks on the window frame.
 
 ## Known limits
 

@@ -86,25 +86,39 @@ test('every default keybinding is valid and unique', () => {
     assert.strictEqual(new Set(keymap.map((e) => e.chord)).size, keymap.length);
 });
 
-test('jsonc parsing and loading user file', () => {
-    const text = `// my bindings
-    [
-      /* block */
-      { "key": "x", "command": "a", }, // trailing comma + url-like "http://x"
-      { "key": "y", "command": "b//c" },
-    ]`;
-    const parsed = kb.parse_jsonc(text);
-    assert.deepStrictEqual(parsed.map((b) => b.command), ['a', 'b//c']);
+test('keybindings text file: parsing, writing, loading, and one-time conversion of the old json', () => {
+    const text = `# my bindings
+    space           nav.next
+    d               -view.double_page.toggle
+    shift+enter o   sort.remember    !double_page    directory 3 true
+    ctrl++   zoom.in
+    `;
+    const parsed = kb.parse_keybindings_text(text);
+    assert.deepStrictEqual(parsed.map((b) => b.command), ['nav.next', '-view.double_page.toggle', 'sort.remember', 'zoom.in']);
+    assert.strictEqual(parsed[2].key, 'shift+enter o', 'single spaces stay inside the key (a sequence)');
+    assert.strictEqual(parsed[2].when, '!double_page');
+    assert.deepStrictEqual(parsed[2].args, ['directory', 3, true]);
+    assert.strictEqual(parsed[0].when, undefined);
+    assert.deepStrictEqual(kb.parse_keybindings_text(kb.format_keybindings_text(parsed)), parsed, 'round trip');
 
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kb-'));
-    const file = path.join(dir, 'keybindings.json');
+    const file = path.join(dir, 'keybindings.txt');
     assert.deepStrictEqual(kb.load_user_keybindings(file), { bindings: [], errors: [] });
     fs.writeFileSync(file, text);
-    assert.strictEqual(kb.load_user_keybindings(file).bindings.length, 2);
-    fs.writeFileSync(file, '{"not":"array"}');
+    assert.strictEqual(kb.load_user_keybindings(file).bindings.length, 4);
+
+    // an old VSCode style json is converted once
+    fs.rmSync(file);
+    const legacy = path.join(dir, 'keybindings.json');
+    fs.writeFileSync(legacy, `// old
+    [ { "key": "x", "command": "a", "when": "!double_page", "args": [1] }, { "key": "y", "command": "b//c" }, ]`);
+    const loaded = kb.load_user_keybindings(file);
+    assert.deepStrictEqual(loaded.bindings.map((b) => [b.key, b.command, b.when, b.args]), [['x', 'a', '!double_page', [1]], ['y', 'b//c', undefined, []]]);
+    assert.ok(fs.existsSync(file) && fs.existsSync(legacy + '.bak') && !fs.existsSync(legacy));
+
+    fs.writeFileSync(legacy, '{"not":"array"}');
+    fs.rmSync(file);
     assert.match(kb.load_user_keybindings(file).errors[0], /array/);
-    fs.writeFileSync(file, '[oops');
-    assert.strictEqual(kb.load_user_keybindings(file).errors.length, 1);
     fs.rmSync(dir, { recursive: true });
 });
 

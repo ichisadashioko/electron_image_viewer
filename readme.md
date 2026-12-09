@@ -36,7 +36,7 @@
 
 # keybindings
 
-Defaults live in `lib/keybindings.js`. Override them in `user_data/keybindings.json` (VSCode style, comments allowed):
+Defaults live in `lib/keybindings.js`. Override them in `user_data/keybindings.txt` (plain text: `key`, `command`, optional `when` and `args`, separated by a tab or two or more spaces; `#` starts a comment; an old `keybindings.json` is converted on first start):
 
 ```jsonc
 [
@@ -55,7 +55,7 @@ The last matching binding wins. Run `keybindings.reload` (bind it to a key) to r
   (`lib/session.js`). The state is sent over IPC after the new page has loaded, not through the URL.
 * Gallery navigation uses shift: `shift+left/right` cross directories, `shift+up/down` previous/next directory.
 * `shift+enter` then `left`/`right` walks back/forward through viewed images (`lib/history.js`). Key sequences
-  are supported in `keybindings.json`, e.g. `"key": "shift+enter left"`.
+  are supported in `keybindings.txt`, e.g. `shift+enter left   nav.history_back`.
 * Directories are read continuously (`lib/dirstream.js`): the first entries show at once and sorting happens
   after the whole directory has been read.
 * The mouse cursor hides after `state.cursor_hide_delay_ms` (2000) of resting on the image and returns on movement.
@@ -77,3 +77,13 @@ The last matching binding wins. Run `keybindings.reload` (bind it to a key) to r
 * All directory reads go through `lib/dirindex.js`: read in chunks, shared by the side panel and navigation, cached
   until the directory's mtime changes. Opening an image in a big directory shows it first; the spread / navigation
   catch up when the read completes. Sorting the side panel keeps you at the entry you were looking at.
+
+# files, mouse hold, copying paths
+
+* `user_data/` holds plain text tables (see `lib/table_text.js`): `keybindings.txt`, `blacklist.tsv`
+  (`time  kind  path`, the time of blacklisting is stored), `sort_memory.tsv` (`directory  method`), `saved_paths.tsv`.
+  Old `.json` files are converted once and kept as `.json.bak`.
+* The end-of-directory hold also works with a held mouse click (left or right); releasing the button cancels it.
+  A mouse wheel tick only gives the feedback.
+* `shift+c` copies the image path, `shift+enter c` the directory path (commands `path.copy_image` and
+  `path.copy_parent`, rebindable). On Windows, right clicking the window title bar offers the same two actions.

@@ -6,7 +6,7 @@ const MESSAGE_MS = 1500;
 
 /**
  * Feedback for reaching the end of a directory: the image bumps, a label appears and a bar fills for
- * HOLD_MS. Keeping the key down for that long calls `on_complete(backward)`; releasing it cancels.
+ * HOLD_MS. Keeping the key or mouse button down for that long calls `on_complete(backward)`; releasing it cancels.
  *
  * @param {object} p
  * @param {HTMLElement} p.parent    where the overlay goes
@@ -50,14 +50,23 @@ function create_end_indicator({ parent, preview, on_complete, describe_action, d
 
     return {
         /** A navigation step could not move: the end was reached. Key repeats call this again and change nothing. */
-        reached(backward) {
+        reached(backward, holdable = true) {
             if (holding != null && holding.backward === backward) {
                 return;
             }
 
             cancel_timers();
-            holding = { backward };
             bump();
+            if (!holdable) {
+                // e.g. the mouse wheel: there is nothing to hold, only feedback
+                holding = null;
+                label.textContent = `${backward ? 'Start' : 'End'} reached`;
+                overlay.classList.remove('hidden', 'filling');
+                hide_timer = set_timer(hide, MESSAGE_MS);
+                return;
+            }
+
+            holding = { backward };
             label.textContent = `${backward ? 'Start' : 'End'} reached – keep holding to ${describe_action(backward)}`;
             overlay.classList.remove('hidden', 'filling');
             void overlay.offsetWidth; // restart the css animation
@@ -67,7 +76,7 @@ function create_end_indicator({ parent, preview, on_complete, describe_action, d
                 hide();
                 on_complete(backward);
             }, duration);
-            // a tap (key released before the bar fills) hides it via release(); mouse input just times out
+            // a tap (key released before the bar fills) hides it via release()
             hide_timer = set_timer(() => { if (hold_timer == null) { hide(); } }, duration + 500);
         },
 

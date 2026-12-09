@@ -170,25 +170,43 @@ T.test('default keybindings are valid and unique', function()
     end
 end)
 
-T.test('jsonc stripping and loading user files', function()
-    local text = '// my bindings\n[\n /* block */\n { "key": "x", "command": "a", }, // trailing comma\n { "key": "y", "command": "b//c" },\n]'
-    local parsed = host.json_decode(kb.strip_jsonc(text))
-    T.eq({ parsed[1].command, parsed[2].command }, { 'a', 'b//c' })
+T.test('keybindings text file: parsing, writing, loading, and one-time conversion of the old json', function()
+    local text = '# my bindings\nspace           nav.next\nd               -view.double_page.toggle\nshift+enter o   sort.remember    !double_page    directory 3 true\n'
+    local parsed = kb.parse_keybindings_text(text)
+    T.eq({ parsed[1].command, parsed[2].command, parsed[3].command }, { 'nav.next', '-view.double_page.toggle', 'sort.remember' })
+    T.eq(parsed[3].key, 'shift+enter o', 'single spaces stay inside the key (a sequence)')
+    T.eq(parsed[3].when, '!double_page')
+    T.eq(parsed[3].args, { 'directory', 3, true })
+    T.eq(parsed[1].when, nil)
+    T.eq(kb.parse_keybindings_text(kb.format_keybindings_text(parsed)), parsed, 'round trip')
 
     local dir = host.tmp_dir('kb')
     T.eq(select(2, kb.load_user_keybindings(dir, host.json_decode)), {})
-    host.write_text(dir .. '/keybindings.json', text)
-    T.eq(#kb.load_user_keybindings(dir, host.json_decode), 2)
-    host.write_text(dir .. '/keybindings.json', '[oops')
-    local _, errors = kb.load_user_keybindings(dir, host.json_decode)
-    T.eq(#errors, 1)
+    host.write_text(dir .. '/keybindings.txt', text)
+    T.eq(#kb.load_user_keybindings(dir, host.json_decode), 3)
+
+    -- an old VSCode style json is converted once
+    host.remove_all(dir)
+    dir = host.tmp_dir('kb1')
+    host.write_text(dir .. '/keybindings.json', '// old\n[ { "key": "x", "command": "a", "when": "!double_page", "args": [1] }, { "key": "y", "command": "b//c" }, ]')
+    local loaded = kb.load_user_keybindings(dir, host.json_decode)
+    T.eq({ loaded[1].key, loaded[1].command, loaded[1].when, loaded[1].args[1], loaded[2].command }, { 'x', 'a', '!double_page', 1, 'b//c' })
+    T.truthy(io.open(dir .. '/keybindings.txt'), 'the text file was written')
+    T.truthy(io.open(dir .. '/keybindings.json.bak'), 'and the json kept as a backup')
+    T.eq(io.open(dir .. '/keybindings.json'), nil)
 
     host.remove_all(dir)
     dir = host.tmp_dir('kb2')
+    host.write_text(dir .. '/keybindings.json', '[oops')
+    T.eq(#select(2, kb.load_user_keybindings(dir, host.json_decode)), 1)
+
+    host.remove_all(dir)
+    dir = host.tmp_dir('kb3')
     host.write_text(dir .. '/keybindings.lua', "return { { key = 'x', command = 'a' } }")
     T.eq(kb.load_user_keybindings(dir, host.json_decode)[1].command, 'a')
     host.remove_all(dir)
 end)
+
 
 -- ---- commands ----
 
