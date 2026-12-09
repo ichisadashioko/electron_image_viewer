@@ -588,3 +588,79 @@ test('after sorting the listing continues from where the reader was', () => {
     handlers.on_done(arrival);
     assert.strictEqual(entry_names(fresh.li.querySelector('.child_container'))[0], sorted[0]);
 });
+
+// ---- pausing reads nobody looks at ----
+
+test('stream_directory can be paused and resumed', async () => {
+    const names = Array.from({ length: 300 }, (_, i) => `n${i}`);
+    const log = [];
+    let done = null;
+    const control = stream_directory(fake_opendir(names, log), '/d', { on_chunk() { }, on_done: (all) => { done = all; } }, { chunk_size: 50 });
+    control.pause();
+    for (let i = 0; i < 10; i++) { await tick(); }
+    const read_while_paused = log.filter((x) => typeof (x) === 'number').length;
+    assert.ok(read_while_paused < 300, 'a paused read does not run to the end');
+    for (let i = 0; i < 10; i++) { await tick(); }
+    assert.strictEqual(log.filter((x) => typeof (x) === 'number').length, read_while_paused, 'and reads nothing more');
+    assert.strictEqual(done, null);
+
+    control.resume();
+    while (done == null) { await tick(); }
+    assert.strictEqual(done.length, 300);
+
+    // cancelling a paused read ends it
+    const log2 = [];
+    const paused = stream_directory(fake_opendir(names, log2), '/d', { on_chunk() { }, on_done() { } });
+    paused.pause();
+    await tick();
+    paused();
+    for (let i = 0; i < 5; i++) { await tick(); }
+    assert.ok(log2.includes('closed'));
+});
+
+test('dirindex: only wanted directories keep reading; the others pause and are given up after the timeout', async () => {
+    const names = Array.from({ length: 200 }, (_, i) => `n${i}`);
+    const timers = [];
+    let id = 0;
+    const fake = {
+        setTimeout: (fn, ms) => { timers.push({ id: ++id, fn, ms }); return id; },
+        clearTimeout: (i) => { const k = timers.findIndex((t) => t.id === i); if (k >= 0) { timers.splice(k, 1); } },
+    };
+    const io = {
+        opendir: async () => fake_opendir(names)(),
+        opendir_sync: () => ({ readSync: () => null, closeSync() { } }),
+        readdir_sync: () => names.slice(),
+        mtime_of: () => 1,
+    };
+    const index = create_dirindex(io, { quick_limit: 1, chunk_size: 20, idle_timeout: 30000, timers: fake });
+
+    const errors = [];
+    let done_b = null;
+    index.request('/a', { on_chunk() { }, on_done() { }, on_error: (e) => errors.push(e.message) });
+    index.request('/b', { on_chunk() { }, on_done: (all) => { done_b = all; } });
+    index.set_wanted(['/b']);
+    assert.strictEqual(index.is_paused('/a'), true);
+    assert.strictEqual(index.is_paused('/b'), false);
+    while (done_b == null) { await tick(); }
+    for (let i = 0; i < 5; i++) { await tick(); }
+    assert.strictEqual(index.is_complete('/a'), false, 'the unwanted read did not finish');
+
+    // coming back resumes it and cancels the countdown
+    let done_a = null;
+    index.request('/a', { on_chunk() { }, on_done: (all) => { done_a = all; } });
+    assert.strictEqual(index.is_paused('/a'), false);
+    assert.strictEqual(timers.some((t) => t.ms === 30000), false, 'idle timer cleared');
+    while (done_a == null) { await tick(); }
+    assert.strictEqual(done_a.length, 200);
+
+    // not coming back: the read is given up after the timeout
+    const names2 = names; // second directory
+    index.request('/c', { on_chunk() { }, on_done() { }, on_error: (e) => errors.push(e.message) });
+    index.set_wanted(['/b']);
+    const timeout = timers.find((t) => t.ms === 30000);
+    assert.ok(timeout, 'a countdown started when it paused');
+    timeout.fn();
+    assert.strictEqual(index.is_reading('/c'), false);
+    assert.match(errors[errors.length - 1], /given up/);
+    assert.strictEqual(names2.length, 200);
+});

@@ -87,3 +87,9 @@ The last matching binding wins. Run `keybindings.reload` (bind it to a key) to r
   A mouse wheel tick only gives the feedback.
 * `shift+c` copies the image path, `shift+enter c` the directory path (commands `path.copy_image` and
   `path.copy_parent`, rebindable). On Windows, right clicking the window title bar offers the same two actions.
+
+# reads nobody looks at
+
+Only the directory that is showing (and directories expanded in a visible side panel) keep being read. When you move
+on to another directory, an unfinished read of a big directory pauses (`lib/dirstream.js` `pause/resume`); asking for
+it again resumes it, and after 30 seconds without anybody coming back it is given up (`lib/dirindex.js`).

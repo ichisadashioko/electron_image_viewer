@@ -79,7 +79,18 @@ var state = {
     current_file_listing_cache: null,
 };
 
-// ---- persistent per-user data (user_data/*.json) ----
+/** Only the directory that is showing and the ones expanded in a visible side panel keep reading. */
+function update_wanted_directories(showing_directory) {
+    const popup = document.getElementById('popup_container');
+    const panel_visible = popup != null && !popup.classList.contains('hidden');
+    const wanted = showing_directory != null ? [showing_directory] : [];
+    if (panel_visible && typeof (listing) !== 'undefined') {
+        wanted.push(...listing.expanded_paths());
+    }
+    dirindex.set_wanted(wanted);
+}
+
+// ---- persistent per-user data (user_data/) ----
 
 // files are plain text tables, see lib/user_files.js
 const blacklist = create_blacklist(blacklist_store(to_platform_path('user_data/blacklist.tsv')));
@@ -254,6 +265,7 @@ function show_single_image(file_info, { record = true } = {}) {
 
     const directory = os_path_split(to_internal_path(file_info['filepath'])).parent;
     const ready = directory != null && dirindex.quick(directory) != null;
+    update_wanted_directories(directory);
     if (!ready && directory != null) {
         // a big directory: show the image now, read the directory in the background
         dirindex.request(directory, {

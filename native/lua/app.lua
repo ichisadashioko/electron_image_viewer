@@ -59,6 +59,7 @@ function M.create(host, opts)
 
     local keymap = {}
     local toast, prompt
+    local panel -- created below, once the commands it needs exist
     local sequences = keybindings.new_sequence_matcher(function() return keymap end, state)
     local view_history = require('lib.history').new()
     local cursor = { hidden = false, last_move = nil, x = -1, y = -1 }
@@ -172,6 +173,17 @@ function M.create(host, opts)
 
     --- Show the page the reader is on. In double page mode the following image of the same
     --- directory is shown next to it.
+    --- Only the directories somebody looks at keep reading: the one that is showing and the expanded
+    --- ones in the side panel. Other reads pause and are given up after a while (see dirindex).
+    local function update_wanted()
+        local wanted = { state.showing_parent }
+        if panel.visible then
+            for _, dir in ipairs(panel.expanded_list()) do wanted[#wanted + 1] = dir end
+        end
+        dirindex.set_wanted(wanted)
+    end
+    app.update_wanted = update_wanted
+
     local show
     function show(file_path, root, options)
         file_path = path.normalize(file_path)
@@ -204,6 +216,7 @@ function M.create(host, opts)
             view_history.record({ path = file_path, root = state.gallery_root })
         end
 
+        update_wanted()
         host.show(pages)
         host.set_title(string.format('%s%s', idx and (idx .. '/' .. #images .. '  ') or '', file_path))
         prefetch(images, idx)
@@ -338,7 +351,7 @@ function M.create(host, opts)
     local blacklist_view
     -- ---- commands ----
 
-    local panel = Panel.new(app)
+    panel = Panel.new(app)
     app.panel = panel
 
     local function open_prompt(options)
@@ -396,7 +409,7 @@ function M.create(host, opts)
     register('window.new', { title = 'Open a new window showing the same image with the same settings', run = function() host.spawn_window(app.snapshot()) return true end })
     register('app.quit', { title = 'Quit', run = function() host.quit() return true end })
     register('app.reload', { title = 'Reload the Lua scripts', run = function() host.request_reload(app.snapshot()) return true end })
-    register('popup.toggle', { title = 'Show/hide the side panel', run = function() panel.toggle() return true end })
+    register('popup.toggle', { title = 'Show/hide the side panel', run = function() panel.toggle() update_wanted() return true end })
 
     --- next/previous image; at the end of the directory this shows the hold-to-continue feedback
     local function step(backward)
@@ -483,7 +496,7 @@ function M.create(host, opts)
         if state.showing_path == nil then return false end
         local text = parent and state.showing_parent or state.showing_path
         if not host.copy_text(text) then
-            notify('no clipboard tool found (wl-copy, xclip or xsel)')
+            notify('could not access the clipboard')
             return false
         end
         end_indicator.message('Copied ' .. text)
@@ -634,7 +647,8 @@ function M.create(host, opts)
     --- Called when a timer set with host.request_redraw_after fires.
     function app.on_tick(now)
         dirindex.poll_all()
-        if dirindex.busy() then host.request_redraw_after(0.05) end
+        if dirindex.busy() then host.request_redraw_after(0.05)
+        elseif dirindex.has_paused() then host.request_redraw_after(2) end -- to notice when a pause has lasted too long
         end_indicator.tick(now)
 
         local delay = state.cursor_hide_delay

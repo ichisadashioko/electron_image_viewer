@@ -84,6 +84,7 @@ function M.new(app, options)
     local function poll(dir, d)
         if d.job == nil then return end
         app.dirindex.poll(d.job)
+        if d.job.cancelled then return true end -- the read was given up while nobody looked: start over
 
         local entries = d.job.entries
         for i = d.consumed + 1, #entries do
@@ -114,14 +115,18 @@ function M.new(app, options)
 
     --- Children of an expanded directory: read once by the shared directory index (background
     --- thread), so the first entries show at once; the rest keeps loading and is sorted when complete.
-    local function dir_state(dir)
+    local dir_state
+    function dir_state(dir)
         local d = panel.dirs[dir]
         if d == nil then
             d = { children = {}, consumed = 0, offset = 0, loading = true }
             d.job = app.dirindex.request(dir)
             panel.dirs[dir] = d
         end
-        poll(dir, d)
+        if poll(dir, d) then
+            panel.dirs[dir] = nil
+            return dir_state(dir)
+        end
         return d
     end
 

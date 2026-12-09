@@ -711,6 +711,103 @@ T.test('a held mouse click works like a held key; copying paths', function()
     T.eq(copied, dir)
 end)
 
+-- ---- pausing reads nobody looks at ----
+
+T.test('dirindex: reads of unwanted directories pause, resume on demand and are given up after the timeout', function()
+    local now, calls = 0, {}
+    local fake = wrap({
+        now = function() return now end,
+        list_dir_start = function(dir) calls[#calls + 1] = 'start ' .. dir return #calls end,
+        list_dir_poll = function() return { entries = {}, done = false, failed = false } end,
+        list_dir_pause = function(h, paused) calls[#calls + 1] = (paused and 'pause ' or 'resume ') .. h end,
+        list_dir_cancel = function(h) calls[#calls + 1] = 'cancel ' .. h end,
+        stat = function() return { mtime = 1 } end,
+    })
+    local index = require('lib.dirindex').new(fake, { idle_timeout = 30 })
+    local a = index.request('/a')
+    local b = index.request('/b')
+    index.set_wanted({ '/b' })
+    T.eq(calls, { 'start /a', 'start /b', 'pause 1' }, 'only the unwanted read pauses')
+    T.eq(index.busy(), true)
+    T.eq(index.has_paused(), true)
+
+    now = 10
+    index.poll_all()
+    T.eq(a.cancelled, nil, 'not yet')
+
+    index.request('/a') -- the reader came back
+    T.eq(calls[#calls], 'resume 1')
+    index.set_wanted({ '/a', '/b' })
+    T.eq(index.has_paused(), false)
+
+    index.set_wanted({ '/b' })
+    now = 15
+    index.poll_all()
+    now = 39.9 -- paused again at 10: 29.9 seconds
+    index.poll_all()
+    T.eq(a.cancelled, nil)
+    now = 40.1
+    index.poll_all()
+    T.truthy(a.cancelled, 'given up after the idle timeout')
+    T.eq(calls[#calls], 'cancel 1')
+    T.eq(index.has_paused(), false)
+    T.eq(b.cancelled, nil, 'the wanted read keeps going')
+
+    -- asking again starts over
+    index.request('/a')
+    T.eq(calls[#calls], 'start /a')
+end)
+
+T.test('a real paused read stops, and finishes after resume', function()
+    local dir = root .. '/pausable'
+    host.mkdir(dir)
+    for i = 1, 1500 do host.write_text(string.format('%s/p%04d.png', dir, i), 'x') end
+
+    local handle = host.list_dir_start(dir)
+    host.list_dir_pause(handle, true)
+    local deadline = os.clock() + 0.3
+    while os.clock() < deadline do end
+    local first = host.list_dir_poll(handle)
+    local deadline2 = os.clock() + 0.2
+    while os.clock() < deadline2 do end
+    local second = host.list_dir_poll(handle)
+    T.truthy(#first.entries < 1500, 'a paused read does not finish')
+    T.eq(#second.entries, 0, 'and produces nothing more while paused')
+    T.eq(second.done, false)
+
+    host.list_dir_pause(handle, false)
+    local total, done = #first.entries, false
+    local limit = os.clock() + 5
+    while not done and os.clock() < limit do
+        local r = host.list_dir_poll(handle)
+        total = total + #r.entries
+        done = r.done
+    end
+    T.truthy(done)
+    T.eq(total, 1500)
+
+    -- a cancelled paused read ends its thread
+    local again = host.list_dir_start(dir)
+    host.list_dir_pause(again, true)
+    host.list_dir_cancel(again)
+    T.eq(host.list_dir_poll(again).failed, true, 'the handle is gone')
+end)
+
+T.test('the app pauses the read of a big directory when another one is shown', function()
+    local now, paused = 0, {}
+    local app = new_app(wrap({ now = function() return now end, list_dir_pause = function(h, p) paused[h] = p return host.list_dir_pause(h, p) end }))
+    app.state.locations = { big }
+    app.panel.visible = false
+    local other = make_gallery('pause_other', { '1.png', '2.png' })
+
+    local job = app.dirindex.request(big) -- a read in progress (nobody waits for it)
+    app.open_path(other)
+    T.truthy(job.paused or job.done, 'the read of the big directory paused (or had already finished)')
+    now = 100
+    app.on_tick(now)
+    T.truthy(job.cancelled or job.done, 'and was given up after the timeout')
+end)
+
 T.test('cleanup', function() host.remove_all(root) end)
 
 return T

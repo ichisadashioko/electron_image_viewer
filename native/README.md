@@ -78,8 +78,14 @@ remember the sorting method (`<config>/sort_memory.json`). Every directory read 
 `keybindings.txt`, `blacklist.tsv` (`time  kind  path`), `sort_memory.tsv` and `saved_paths.tsv` are plain text
 tables: columns separated by a tab or two or more spaces, `#` comments. Old `.json` files are converted once.
 The end-of-directory hold also works with a held mouse click (`on_mouse_up`). `shift+c` / `shift+enter c`
-copy the image / directory path through `host.copy_text` (wl-copy, xclip or xsel on Linux, clip on Windows,
-pbcopy on macOS). There is no title bar menu: winit does not report right clicks on the window frame.
+copy the image / directory path through `host.copy_text` (the system clipboard API via the `arboard` crate). There is no title bar menu: winit does not report right clicks on the window frame.
+
+## Reads nobody looks at
+
+`dirindex.set_wanted` (called when an image is shown or the panel toggles) pauses background reads of directories
+that are neither showing nor expanded in a visible panel (`host.list_dir_pause`, the thread sleeps). Asking for the
+directory again resumes it; after 30 seconds paused the read is cancelled (`host.list_dir_cancel`) and starts over
+if it is needed later.
 
 ## Known limits
 

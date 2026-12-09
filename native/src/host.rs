@@ -40,8 +40,10 @@ pub struct HostState {
     pub reload: Option<String>,
     /// The snapshot handed back to the scripts after a reload.
     pub stash: Option<String>,
+    /// The system clipboard (kept alive: on X11 the owner must stay around to serve pastes).
+    pub clipboard: Option<arboard::Clipboard>,
     /// Directory listings being read on background threads, by handle.
-    pub listings: HashMap<u32, mpsc::Receiver<ListMsg>>,
+    pub listings: HashMap<u32, Listing>,
     pub next_listing: u32,
     pub redraw_at: Option<f64>,
     pub window_size: (u32, u32),
@@ -62,6 +64,7 @@ impl HostState {
             cursor_visible: None,
             reload: None,
             stash: None,
+            clipboard: None,
             listings: HashMap::new(),
             next_listing: 1,
             redraw_at: None,
@@ -100,43 +103,19 @@ fn metadata_table(lua: &Lua, name: &str, meta: &fs::Metadata) -> LuaResult<Table
     Ok(t)
 }
 
-/// Put text on the system clipboard through the platform's own tool (no extra dependency).
-/// Returns false when no tool worked.
-fn copy_to_clipboard(text: &str) -> bool {
-    use std::io::Write;
-    use std::process::{Command, Stdio};
-
-    #[cfg(target_os = "windows")]
-    let attempts: Vec<(Vec<&str>, Vec<u8>)> = {
-        // clip.exe reads UTF-16LE with a byte order mark
-        let mut bytes = vec![0xFF, 0xFE];
-        for unit in text.encode_utf16() {
-            bytes.extend_from_slice(&unit.to_le_bytes());
-        }
-        vec![(vec!["clip"], bytes)]
-    };
-    #[cfg(target_os = "macos")]
-    let attempts: Vec<(Vec<&str>, Vec<u8>)> = vec![(vec!["pbcopy"], text.as_bytes().to_vec())];
-    #[cfg(all(unix, not(target_os = "macos")))]
-    let attempts: Vec<(Vec<&str>, Vec<u8>)> = vec![
-        (vec!["wl-copy"], text.as_bytes().to_vec()),
-        (vec!["xclip", "-selection", "clipboard"], text.as_bytes().to_vec()),
-        (vec!["xsel", "--clipboard", "--input"], text.as_bytes().to_vec()),
-    ];
-
-    for (command, input) in attempts {
-        let Ok(mut child) = Command::new(command[0]).args(&command[1..]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() else { continue };
-        if let Some(mut stdin) = child.stdin.take() {
-            let _ = stdin.write_all(&input);
-        } // dropping stdin closes the pipe
-        // xclip/wl-copy keep running to own the selection: do not wait for them
-        std::thread::spawn(move || { let _ = child.wait(); });
-        return true;
-    }
-    false
+/// What a background directory read sends back.
+/// Shared flags between Lua and a directory reading thread.
+#[derive(Default)]
+pub struct ListControl {
+    pub paused: std::sync::atomic::AtomicBool,
+    pub cancelled: std::sync::atomic::AtomicBool,
 }
 
-/// What a background directory read sends back.
+pub struct Listing {
+    pub rx: mpsc::Receiver<ListMsg>,
+    pub control: std::sync::Arc<ListControl>,
+}
+
 pub enum ListMsg {
     Chunk(Vec<(String, fs::Metadata)>),
     Done,
@@ -146,8 +125,11 @@ pub enum ListMsg {
 const LIST_CHUNK: usize = 500;
 
 /// Read a directory on a thread, in arrival order, `LIST_CHUNK` entries at a time.
-fn start_listing(dir: String) -> mpsc::Receiver<ListMsg> {
+fn start_listing(dir: String) -> Listing {
+    use std::sync::atomic::Ordering;
     let (tx, rx) = mpsc::channel();
+    let control = std::sync::Arc::new(ListControl::default());
+    let thread_control = control.clone();
     std::thread::spawn(move || {
         let Ok(read) = fs::read_dir(&dir) else {
             let _ = tx.send(ListMsg::Failed);
@@ -156,6 +138,13 @@ fn start_listing(dir: String) -> mpsc::Receiver<ListMsg> {
 
         let mut chunk = Vec::with_capacity(LIST_CHUNK);
         for entry in read.filter_map(|e| e.ok()) {
+            // paused: wait (a paused read costs nothing) until resumed or cancelled
+            while thread_control.paused.load(Ordering::Relaxed) && !thread_control.cancelled.load(Ordering::Relaxed) {
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            if thread_control.cancelled.load(Ordering::Relaxed) {
+                return;
+            }
             let Ok(meta) = fs::metadata(entry.path()) else { continue }; // follows symlinks
             chunk.push((entry.file_name().to_string_lossy().into_owned(), meta));
             if chunk.len() >= LIST_CHUNK {
@@ -169,7 +158,7 @@ fn start_listing(dir: String) -> mpsc::Receiver<ListMsg> {
         }
         let _ = tx.send(ListMsg::Done);
     });
-    rx
+    Listing { rx, control }
 }
 
 /// Entries of a directory sorted by name (byte order); unreadable entries are skipped.
@@ -278,7 +267,7 @@ pub fn install(lua: &Lua, state: Shared, args: &Args) -> LuaResult<()> {
             let mut st = s.borrow_mut();
             match st.listings.get(&id) {
                 None => failed = true,
-                Some(rx) => {
+                Some(Listing { rx, .. }) => {
                     let mut n = 0;
                     loop {
                         match rx.try_recv() {
@@ -306,7 +295,25 @@ pub fn install(lua: &Lua, state: Shared, args: &Args) -> LuaResult<()> {
         })?,
     )?;
     let s = state.clone();
-    host.set("list_dir_cancel", lua.create_function(move |_, id: u32| { s.borrow_mut().listings.remove(&id); Ok(()) })?)?;
+    host.set(
+        "list_dir_cancel",
+        lua.create_function(move |_, id: u32| {
+            if let Some(listing) = s.borrow_mut().listings.remove(&id) {
+                listing.control.cancelled.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            Ok(())
+        })?,
+    )?;
+    let s = state.clone();
+    host.set(
+        "list_dir_pause",
+        lua.create_function(move |_, (id, paused): (u32, bool)| {
+            if let Some(listing) = s.borrow().listings.get(&id) {
+                listing.control.paused.store(paused, std::sync::atomic::Ordering::Relaxed);
+            }
+            Ok(())
+        })?,
+    )?;
     host.set(
         "stat",
         lua.create_function(|lua, p: String| match fs::metadata(&p) {
@@ -412,7 +419,20 @@ pub fn install(lua: &Lua, state: Shared, args: &Args) -> LuaResult<()> {
         })?,
     )?;
     let s = state.clone();
-    host.set("copy_text", lua.create_function(|_, text: String| Ok(copy_to_clipboard(&text)))?)?;
+    host.set(
+        "copy_text",
+        lua.create_function(move |_, text: String| {
+            let mut st = s.borrow_mut();
+            if st.clipboard.is_none() {
+                st.clipboard = arboard::Clipboard::new().ok();
+            }
+            Ok(match st.clipboard.as_mut() {
+                Some(clipboard) => clipboard.set_text(text).is_ok(),
+                None => false,
+            })
+        })?,
+    )?;
+    let s = state.clone();
     host.set("set_cursor_visible", lua.create_function(move |_, visible: bool| { s.borrow_mut().cursor_visible = Some(visible); Ok(()) })?)?;
     let s = state.clone();
     host.set("request_reload", lua.create_function(move |_, snapshot: String| { s.borrow_mut().reload = Some(snapshot); Ok(()) })?)?;
