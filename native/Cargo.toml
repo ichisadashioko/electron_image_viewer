@@ -16,6 +16,9 @@ zip = { version = "9", default-features = false, features = ["deflate-flate2", "
 sevenz-rust2 = { version = "0.27", default-features = false, features = ["bzip2", "deflate", "aes256"] }
 unrar = "0.5"
 
+[build-dependencies]
+cc = "1"
+
 [profile.dev]
 opt-level = 2 # image decoding is unusably slow at opt-level 0
 
